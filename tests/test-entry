@@ -22,7 +22,6 @@ A=$(spawn a --dir a --name a --listen 127.0.0.1:$NA --peer b=tls:localhost:127.0
 B=$(spawn b --dir b --name b --listen 127.0.0.1:$NB --peer a=tls:localhost:127.0.0.1:$GA:bpeer --ca-cert "$T/tls/ca.pem" \
   --gate 127.0.0.1:$GB --gate-key bgate --cert "$CERT" --tls-key "$TLSKEY")
 check "the entry actors spawn" test -n "$A" -a -n "$B"
-both() { waitport "$1" && waitport "$2"; }
 check "a's door and gate listen" both $NA $GA
 check "b's door and gate listen" both $NB $GB
 kids() { ev '(list-actors)' | grep -o "\"[0-9a-f-]\{36\}\" \"field-node-$1\"" | cut -d'"' -f2; }

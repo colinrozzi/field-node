@@ -39,6 +39,7 @@ ev() { "$TR" -p "$P" eval "$BOOT" "$1" 2>&1; }
 pub() { ev "(match (key-public \"$1\") ((ok p) p) ((err e) (match (key-new \"$1\") ((ok p) p) ((err x) \"\"))))" | tr -d '"'; }
 listening() { ss -ltn | grep -q ":$1 "; }
 waitport() { for i in $(seq 1 ${2:-40}); do listening "$1" && return 0; sleep 0.25; done; return 1; }
+both() { waitport "$1" && waitport "$2"; }
 waitfree() { for i in $(seq 1 ${2:-40}); do listening "$1" || return 0; sleep 0.25; done; return 1; }
 
 PKG=${FIELD_NODE:-}

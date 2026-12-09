@@ -1,6 +1,7 @@
-; server.wisp — a field store on TCP (see field/docs/DESIGN.md). Only ever serves:
-; nothing here blocks, so two stores can't deadlock waiting on each other.
-; Following another store is peer.wisp's job, in its own session.
+; server.wisp — the node's requests (SPEC-node 8), answered for its door (door.wisp), which frames
+; them on TCP and passes each whole one here (field-request). Only ever serves: nothing here blocks,
+; so two nodes can't deadlock waiting on each other. Following another node is the peer's job.
+; field-node is package-only: field's file mode and the node on TCP itself are gone (docs/FIELD.md).
 ;
 ; A request is a line, plus a body for admit:
 ;   head                               -> the newest seen event's id ("" if none)
@@ -39,11 +40,11 @@
 ;                                         time this store sees a new event
 ; A reply is "ok <len>\n<payload>" or "err <len>\n<reason>". Connections stay
 ; open for more requests. A watch is a hint, like field-subscribe: the watcher
-; still follows from its own cursor, so a lost one costs nothing. Bytes so far wait in field/conn/<cid>, as a request can
-; arrive in pieces.
+; still follows from its own cursor, so a lost one costs nothing. The door buffers a request that
+; arrives in pieces.
 (module server
-  (provide field-connection field-data field-closed field-serve field-tick field-node-serve field-package-serve field-package-door-manifest field-request
-           field-node-message field-subscribe-max field-sub-manifest field-door-manifest)
+  (provide field-tick field-package-serve field-package-door-manifest field-request
+           field-node-message field-subscribe-max field-sub-manifest)
   (require paths "common/paths.wisp")   ; the store's directory (0268): fpath, field-dir
   (require store "./store.wisp")
   (require subscribe "./subscribe.wisp")   ; sub: live pushes through forwarders (0275), opt-in
@@ -85,7 +86,6 @@
   (define has-prefix (lambda (s p)
     (if (< (string-len s) (string-len p)) 0 (string=? (substring s 0 (string-len p)) p))))
 
-  (define conn-path (lambda (cid) (string-append (fpath "conn/") cid)))
 
   (define reply (lambda (word payload)
     (string-append word " " (num->str (string-len payload)) "\n" payload)))
@@ -208,19 +208,6 @@
             (if (< 16 (length ps)) (err-reply "after takes at most 16 prefixes")
               (ok-reply (page-reply (dash (list-get w 1)) ps (if (< AFTER-MAX n) AFTER-MAX n)))))))))))
 
-  ; ── watchers: connections told about each new event ──────────────────
-  (define WATCHERS (fpath "watchers"))
-  (define watchers (lambda ()
-    (split-from (match (fs-read-text WATCHERS) ((ok t) t) ((err e) "")) b-nl 0 (list))))
-  ; the watcher lines without cid, as file text
-  (define others (lambda (xs cid acc)
-    (if (null? xs) acc
-      (others (cdr xs) cid (if (string=? (car xs) cid) acc (string-append acc (string-append (car xs) "\n")))))))
-  (define unwatch (lambda (cid) (fs-write WATCHERS (others (watchers) cid ""))))
-  (define tell-each (lambda (ws msg)
-    (if (null? ws) "told" (begin (tcp-send (car ws) msg) (tell-each (cdr ws) msg)))))
-  (define tell-watchers (lambda (head) (tell-each (watchers) (ok-reply head))))
-
   ; ── blobs put by request (0137) ──────────────────────────────────────
   ; MiB free on the disk the daemon runs from (its working directory, on
   ; the same disk as the fs root on both nodes), by df; -1 if unknown.
@@ -246,56 +233,15 @@
   (define not-hash? (lambda (h) (if (= (string-len h) 64) 0 1)))
   (define not (lambda (b) (if b 0 1)))
   ; the most bytes a request starting buf may need
-  (define limit-for (lambda (buf)
-    (if (= (has-prefix buf "put-blob ") 1) (+ MAX-BLOB 200) MAX-REQUEST)))
-
   (define do-admit (lambda (store w text)
     (let (before (field-seen-head))
       (let (r (field-admit store (list-get w 1) text))
         (if (= (string-len r) 64)
           (let (after (field-seen-head))
             (begin
-              (if (string=? after before) "known" (begin (tell-watchers after) (field-sub-notify after)))
+              (if (string=? after before) "known" (field-sub-notify after))
               (ok-reply r)))
           (err-reply r))))))
-
-  ; Handle every complete request in buf -> what's left. A request that can
-  ; never complete closes the connection.
-  (define drain (lambda (store cid buf)
-    (let (j (find-byte buf b-nl 0))
-      (if (< j 0) buf
-        (let (w (words (substring buf 0 j)))
-          (let (rest (lambda () (substring buf (+ j 1) (string-len buf))))
-            (if (null? w) (drain store cid (rest))
-              (let (verb (list-get w 0))
-                (if (string=? verb "put-blob")
-                  (let (n (if (< (length w) 3) -1 (str->num (list-get w 2))))
-                    (if (or (< n 0) (< MAX-BLOB n))
-                      (begin (tcp-send cid (err-reply (if (< n 0) "put-blob wants <sha256> <len>" "the blob is too large")))
-                             (if (< n 0) (drain store cid (rest)) (begin (tcp-close cid) "")))
-                      (if (< (string-len buf) (+ (+ j 1) n)) buf
-                        (begin
-                          (tcp-send cid (do-put-blob w (substring buf (+ j 1) (+ (+ j 1) n))))
-                          (drain store cid (substring buf (+ (+ j 1) n) (string-len buf)))))))
-                (if (string=? verb "sub")
-                  (begin (tcp-send cid (err-reply "sub is served by the node's door (field-node-serve)"))
-                         (drain store cid (rest)))
-                (if (string=? verb "admit")
-                  (let (n (if (< (length w) 3) -1 (str->num (list-get w 2))))
-                    (if (< n 0)
-                      (begin (tcp-send cid (err-reply "admit wants <sig> <len>"))
-                             (drain store cid (rest)))
-                      (if (< (string-len buf) (+ (+ j 1) n)) buf
-                        (begin
-                          (tcp-send cid (do-admit store w (substring buf (+ j 1) (+ (+ j 1) n))))
-                          (drain store cid (substring buf (+ (+ j 1) n) (string-len buf)))))))
-                  (begin
-                    (tcp-send cid
-                      (if (string=? verb "watch")
-                        (begin (fs-append WATCHERS (string-append cid "\n"))
-                               (ok-reply (field-seen-head)))
-                        (answer w)))
-                    (drain store cid (rest))))))))))))))
 
   ; a request with no body -> its reply; the same answers on TCP and through the interface
   (define answer (lambda (w)
@@ -342,140 +288,20 @@
                 (if (string=? verb "forwarder") (field-sub-forwarder w)
                   (answer w))))))))))))))
 
-  (define field-connection (lambda (cid)
-    (begin (tcp-activate cid) (tcp-set-active cid "active") "connected")))
-
-  ; Each connection's unfinished request is kept in its conn file between
-  ; events, and SAVED holds the length last written, so a buffer that isn't
-  ; what was saved (a failed or short write, a read that fails) is caught. Then
-  ; the request can never complete: say so and close, so the client retries from
-  ; its cursor instead of waiting for a reply that can't come (the 11-20 stall:
-  ; a put-blob's buffer stuck at 96 KiB on server3, node-peer wedged; ilse).
-  (define SAVED (hash-map))
-  (define saved-len (lambda (cid) (match (map-get SAVED cid) ((some n) n) ((none) 0))))
-  ; GREW: when each unfinished request last grew (seconds). One that hasn't
-  ; for IDLE-S is closed the same way, so a request whose bytes never reach this
-  ; handler (an event lost on the way, which SAVED can't see) doesn't hold its
-  ; client either (lux, 11-20). field-tick checks every 30 s.
-  (define IDLE-S 120)
-  (define GREW (hash-map))
-  (define now-s (lambda () (s32 (/ (now) 1000u64))))
-  ; SAVED -1 marks a connection closed that way: events already queued for it
-  ; are dropped, not taken as the start of a new request; on-close forgets it
-  (define not-saved (lambda (cid why)
-    (begin (tcp-send cid (err-reply (string-append "request not saved: " why)))
-           (tcp-close cid) (fs-delete (conn-path cid)) (map-set! SAVED cid -1) (map-delete! GREW cid)
-           (string-append "not saved: " why))))
-  ; the saved part of cid's request, or (err why) if it isn't what was saved
-  (define saved-buf (lambda (cid)
-    (let (want (saved-len cid))
-      (match (fs-read-text (conn-path cid))
-        ((ok t) (if (= (string-len t) want) (ok t)
-                  (err (string-append "the buffer is " (num->str (string-len t)) " bytes, not " (num->str want)))))
-        ((err x) (if (= want 0) (ok "") (err x)))))))
-
-  (define field-data (lambda (store e)
-    (let (cid (car e))
-      (if (= (saved-len cid) -1) "dropped: closed, request not saved"
-      (match (saved-buf cid)
-        ((err why) (not-saved cid why))
-        ((ok old)
-          (let (left (drain store cid (string-append old (bytes->string (car (cdr e))))))
-            (if (= (saved-len cid) -1) "subscribing"
-            (if (< (limit-for left) (string-len left))
-              (begin (tcp-send cid (err-reply "request too large")) (tcp-close cid)
-                     (fs-delete (conn-path cid)) (map-delete! SAVED cid) (map-delete! GREW cid) "too large")
-              (if (string=? left "")
-                (begin (fs-delete (conn-path cid)) (map-delete! SAVED cid) (map-delete! GREW cid) "data")
-                (match (fs-write (conn-path cid) left)
-                  ((ok x) (begin (map-set! SAVED cid (string-len left)) (map-set! GREW cid (now-s)) "data"))
-                  ((err why) (not-saved cid why)))))))))))))
-
-  (define field-closed (lambda (e)
-    (begin (fs-delete (conn-path (car e))) (map-delete! SAVED (car e)) (map-delete! GREW (car e)) (unwatch (car e)) "closed")))
-
-  ; (field-tick name), from the serving file's on-tick: close every request
-  ; that hasn't grown for IDLE-S
+  ; (field-tick name), from the start file's on-tick: subscriptions (subscribe.wisp)
   (define field-tick (lambda (name)
-    (if (string=? name "field-idle") (sweep-idle (map-keys GREW) (now-s))
-      (if (string=? name "field-sub") (field-sub-tick name) "other"))))
-  (define sweep-idle (lambda (ks t)
-    (if (null? ks) "swept"
-      (begin
-        (match (map-get GREW (car ks))
-          ((some g) (if (< IDLE-S (- t g)) (not-saved (car ks) (string-append "no bytes for " (num->str (- t g)) " s")) 0))
-          ((none) 0))
-        (sweep-idle (cdr ks) t)))))
+    (if (string=? name "field-sub") (field-sub-tick name) "other")))
 
-  (define clear-conns (lambda (es i)
-    (if (>= i (length es)) "cleared"
-      (begin
-        (match (list-get es i)
-          ((dir-entry name dir) (fs-delete (conn-path name))))
-        (clear-conns es (+ i 1))))))
-
-  ; ── the node with a front door (0275 stage 2) ─────────────────────────
-  ; (field-node-serve store addr root fdir): the store answers requests (field-request, by
-  ; msg-request) and a door actor listens on addr (loopback) with today's line protocol, passing
-  ; each whole request to it. root: the daemon's fs root (absolute); fdir: this field's directory
-  ; under it. The start file defines on-request (field-request e), on-message (field-node-message
-  ; e) and on-tick (field-tick n). The door's manifest grants tcp on addr only (no connect, at most
-  ; DOOR-CONNS connections), message-server, a timer and its own code directory: no runtime (lux),
-  ; no process, no store.
+  ; the door: at most DOOR-CONNS connections (its manifest's max_connections)
   (define DOOR-CONNS 128)
   ; 0 the door's actor, 1 its token, 2 the listen address
   (define DOOR (vector "" "" ""))
-  (define door-manifest (lambda (root token addr)
-    (string-append
-      "name = \"field-door\"\nversion = \"0.1.0\"\npackage = \"built-in\"\n"
-      "initial_state = \"start door.wisp\\nreport " (self) " " token "\"\n"
-      ; its own file policy: under a node whose manifest restricts paths, the inherited list names
-      ; the node's files, none of the door's own (0281)
-      "[permission_policy.file_system]\ntype = \"restrict\"\n"
-      "config = { read = true, write = false, allowed_paths = [\"/door.wisp\", \"/door.conf\"], write_paths = [], execute = false }\n"
-      "[[handler]]\ntype = \"tcp\"\nallowed_connect = []\nallowed_listen = [\"" addr "\"]\nmax_connections = " (num->str DOOR-CONNS) "\n"
-      "[[handler]]\ntype = \"message-server\"\n"
-      "[[handler]]\ntype = \"timer\"\n"
-      "[[handler]]\ntype = \"lifecycle\"\n"
-      ; no signing key and no process: a child without a block keeps its spawner's grant, the
-      ; node's (its store key; df, which the store runs before keeping a blob) (lux, 12-05)
-      "[[handler]]\ntype = \"wisp-crypto\"\nkeys = []\n"
-      "[[handler]]\ntype = \"process\"\nallowed_programs = []\nmax_processes = 0\n"
-      "[[handler]]\ntype = \"filesystem\"\npath = \"" root "/" (field-dir) "-door\"\n")))
-  (define field-door-manifest (lambda (root token addr) (door-manifest root token addr)))
-  (define field-node-serve (lambda (store addr root fdir)
-    (match (fs-read-text (string-append fdir "/door.wisp"))
-      ((err e) (err (string-append "can't read " fdir "/door.wisp")))
-      ((ok src)
-        (begin
-          (field-start store)
-          (vector-set! STORE 0 store)
-          (msg-register)
-          (field-subscribe-enable root addr fdir)
-          (fs-mkdir (string-append (field-dir) "-door"))
-          (fs-write (string-append (field-dir) "-door/door.wisp") src)
-          ; where the door's node and address come from: a file written before it is spawned, not a
-          ; message, which any local actor could send first (lux)
-          (fs-write (string-append (field-dir) "-door/door.conf") (string-append (self) " " addr))
-          (match (random-bytes 16)
-            ((err e) (err "no randomness"))
-            ((ok b)
-              (let (token (substring (hmac-sha256 b "field-door") 0 32))
-                (let (rel (fpath "sub/door.toml"))
-                  (begin
-                    (fs-write rel (door-manifest root token addr))
-                    (let (r (spawn-actor (string-append root "/" rel)))
-                      (begin
-                        (fs-delete rel)
-                        (match r
-                          ((err e) (err "can't start the door"))
-                          ((ok a) (begin (vector-set! DOOR 0 a) (vector-set! DOOR 1 token) (vector-set! DOOR 2 addr)
-                                         (field-door-set! a) (ok a))))))))))))))))
+
   ; ── the node as a package (0290, wisp #168) ───────────────────────────
-  ; (field-package-serve store addr package src): as field-node-serve, for a node started from a
-  ; package (node.wisp): its door and forwarders run the same package's door.wisp and forwarder.wisp
-  ; (under src; - for the package's root), from inline manifests, with no filesystem and no signing key; the door gets its
-  ; node and address as start args, not door.conf. Nothing is written but the store.
+  ; (field-package-serve store addr package src): serve, for a node started from a package
+  ; (node/start.wisp): its door and forwarders run the same package's door.wisp and forwarder.wisp
+  ; (under src; - for the package's root), from inline manifests, with no filesystem, no runtime and
+  ; no signing key; the door gets its node and address as start args. Nothing is written but the store.
   ; the door's inline manifest in package mode: no filesystem, no signing key, no process. A package
   ; runs on the key handler (theater:simple/keys, wisp #178), where wisp-crypto doesn't exist: keys = []
   ; states it (an absent block means none there too, but each child states every capability: PLAN,
@@ -490,7 +316,14 @@
       "[[handler]]\ntype = \"timer\"\n"
       "[[handler]]\ntype = \"lifecycle\"\n"
       "[[handler]]\ntype = \"keys\"\nkeys = []\n"
-      "[[handler]]\ntype = \"process\"\nallowed_programs = []\nmax_processes = 0\n")))
+      "[[handler]]\ntype = \"process\"\nallowed_programs = []\nmax_processes = 0\n"
+      ; no filesystem and no runtime: a child without a block keeps its spawner's grant (tested on wisp
+      ; v0.1.87, docs/FIELD.md), and its handler is the node's, so the policies deny every path and
+      ; the runtime outright
+      "[permission_policy.file_system]\ntype = \"restrict\"\n"
+      "config = { read = false, write = false, execute = false, allowed_paths = [], write_paths = [] }\n"
+      "[permission_policy.runtime]\ntype = \"disallow\"\n"
+      )))
   (define field-package-serve (lambda (store addr pkg src)
     (begin
       (field-start store)
@@ -519,14 +352,4 @@
             (string-append "the door failed to start: " m)
             (field-sub-message e)))))))
 
-  ; (field-serve store listen-addr): recover, then listen (the node on TCP itself, as before 0275
-  ; stage 2; field-node-serve puts a door in front instead).
-  (define field-serve (lambda (store addr)
-    (begin
-      (field-start store)
-      (fs-mkdir (fpath "conn"))
-      (match (fs-list (fpath "conn")) ((ok es) (clear-conns es 0)) ((err e) "none"))
-      (fs-write WATCHERS "")
-      (set-interval "field-idle" 30000)
-      (tcp-listen addr))))
 )

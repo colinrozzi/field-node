@@ -18,7 +18,7 @@
 ; checked before every spawn; its token is random, and no randomness refuses. field/sub.log gets a
 ; line per forwarder that stops: "<s> sub closed at <seen id|-> : <timeout|closed|error|start>".
 (module subscribe
-  (provide field-after-ok? field-subscribe-enable field-subscribe-package field-subscribe-max field-sub-manifest field-sub-subscribe
+  (provide field-after-ok? field-subscribe-package field-subscribe-max field-sub-manifest field-sub-subscribe
            field-sub-unsubscribe field-sub-forwarder field-sub-message field-sub-notify field-sub-tick
            field-sub-count field-door-set!)
   (require paths "common/paths.wisp")
@@ -101,8 +101,6 @@
       (let (c (s32 (string-ref a i)))
         (if (or (= c 45) (and (>= c 48) (<= c 57)) (and (>= c 97) (<= c 102))) (actor-chars? a (+ i 1)) 0)))))
 
-  ; (field-subscribe-enable root door-addr field-dir): where the forwarder's code comes from and
-  ; goes; field-serve calls it
   ; (field-subscribe-package addr package src): package mode (0290). The forwarder's code is in the
   ; package (immutable), so nothing is written or checked; each is spawned from an inline manifest
   (define field-subscribe-package (lambda (addr pkg src)
@@ -111,46 +109,9 @@
       (set-interval "field-sub" 1000)
       (vector-set! EN 0 1)
       (ok "subscribe enabled"))))
-  (define field-subscribe-enable (lambda (root addr fdir)
-    (match (fs-read-text (string-append fdir "/forwarder.wisp"))
-      ((err e) (err (string-append "subscribe: can't read " fdir "/forwarder.wisp")))
-      ((ok src)
-        (let (fw (string-append (field-dir) "-forwarder"))
-          (begin
-            (fs-mkdir fw) (fs-mkdir (fpath "sub"))
-            (vector-set! EN 1 root) (vector-set! EN 2 addr) (vector-set! EN 3 src) (vector-set! EN 4 (sha256 src))
-            (vector-set! EN 5 (string-append root "/" fw)) (vector-set! EN 6 (fpath "sub"))
-            (fs-write (string-append fw "/forwarder.wisp") src)
-            (set-interval "field-sub" 1000)
-            (vector-set! EN 0 1)
-            (ok "subscribe enabled")))))))
-
-  ; the forwarder's code as this field has it, rewritten whenever it differs (lux)
-  (define code-ok (lambda ()
-    (let (p (string-append (field-dir) "-forwarder/forwarder.wisp"))
-      (match (fs-read-text p)
-        ((ok t) (if (string=? (sha256 t) (vector-ref EN 4)) 1 (begin (fs-write p (vector-ref EN 3)) 1)))
-        ((err e) (begin (fs-write p (vector-ref EN 3)) 1))))))
-
   ; a forwarder's manifest: it reports to the door, which hands it the connection. allowed_listen
   ; names the door's address because tcp-transfer checks the receiver's allowed_listen against an
-  ; accepted connection; without the list it could listen anywhere
-  (define manifest (lambda (token)
-    (string-append
-      "name = \"field-forwarder\"\nversion = \"0.1.0\"\npackage = \"built-in\"\n"
-      "initial_state = \"start forwarder.wisp\\nreport " (self) " " token "\"\n"
-      ; its own file policy: read its code, nothing else (the inherited list names the node's files)
-      "[permission_policy.file_system]\ntype = \"restrict\"\n"
-      "config = { read = true, write = false, allowed_paths = [\"/forwarder.wisp\"], write_paths = [], execute = false }\n"
-      "[[handler]]\ntype = \"tcp\"\nallowed_connect = []\nallowed_listen = [\"" (vector-ref EN 2) "\"]\n"
-      "[[handler]]\ntype = \"message-server\"\n"
-      "[[handler]]\ntype = \"timer\"\n"
-      "[[handler]]\ntype = \"lifecycle\"\n"
-      ; no signing key and no process: a child without a block keeps its spawner's grant, the
-      ; node's (its store key; df, which the store runs before keeping a blob) (lux, 12-05)
-      "[[handler]]\ntype = \"wisp-crypto\"\nkeys = []\n"
-      "[[handler]]\ntype = \"process\"\nallowed_programs = []\nmax_processes = 0\n"
-      "[[handler]]\ntype = \"filesystem\"\npath = \"" (vector-ref EN 5) "\"\n")))
+  ; accepted connection; without the list it could listen anywhere.
   ; package mode: the same grants, no filesystem at all (its sources are the package's own). keys = []
   ; through the key handler (theater:simple/keys, wisp #178), where wisp-crypto is gone: an absent
   ; block means none there too, but each child states every capability (PLAN, lux); process is still
@@ -164,20 +125,17 @@
       "[[handler]]\ntype = \"timer\"\n"
       "[[handler]]\ntype = \"lifecycle\"\n"
       "[[handler]]\ntype = \"keys\"\nkeys = []\n"
-      "[[handler]]\ntype = \"process\"\nallowed_programs = []\nmax_processes = 0\n")))
-  (define field-sub-manifest (lambda (token) (if (string=? (vector-ref EN 9) "") (manifest token) (package-manifest token))))
-  ; spawn a forwarder -> spawn-actor's result: from an inline manifest in package mode; in file mode
-  ; from a manifest file, deleted once spawned, after checking the code it runs (lux)
-  (define spawn-forwarder (lambda (token)
-    (if (not (string=? (vector-ref EN 9) "")) (spawn-actor (string-append "inline:" (package-manifest token)))
-      (begin
-        (code-ok)
-        (vector-set! EN 7 (+ (vector-ref EN 7) 1))
-        (let (rel (string-append (vector-ref EN 6) "/f" (num->str (vector-ref EN 7)) ".toml"))
-          (begin
-            (fs-write rel (manifest token))
-            (let (r (spawn-actor (string-append (vector-ref EN 1) "/" rel)))
-              (begin (fs-delete rel) r))))))))
+      "[[handler]]\ntype = \"process\"\nallowed_programs = []\nmax_processes = 0\n"
+      ; no filesystem and no runtime: a child without a block keeps its spawner's grant (tested on wisp
+      ; v0.1.87, docs/FIELD.md), and its handler is the node's, so the policies deny every path and
+      ; the runtime outright
+      "[permission_policy.file_system]\ntype = \"restrict\"\n"
+      "config = { read = false, write = false, execute = false, allowed_paths = [], write_paths = [] }\n"
+      "[permission_policy.runtime]\ntype = \"disallow\"\n"
+      )))
+  (define field-sub-manifest (lambda (token) (package-manifest token)))
+  ; spawn a forwarder -> spawn-actor's result, from an inline manifest (field-node is package-only)
+  (define spawn-forwarder (lambda (token) (spawn-actor (string-append "inline:" (package-manifest token)))))
   (define new-token (lambda ()
     (match (random-bytes 16)
       ((ok b) (substring (hmac-sha256 b "field-sub") 0 32))

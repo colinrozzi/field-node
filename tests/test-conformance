@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# tests/test-conformance — the node against field release-0.1's docs/SPEC-node.md, section 13 (a
+# second implementation MUST pass each), plus the blob verbs of 8.8-8.10, all on field-node.wasm
+# built from this checkout, through its door, as any client of it would. Item 13 (peer) and 14
+# (gate) are tests/test-entry's and tests/test-interop's. Until field's node-level vectors land
+# (6abc3a04), this is the node's spec test; the event parser's corpus is tests/test-vectors'.
+#   tests/test-conformance   (THEATER_REPL; FIELD_NODE=<wasm> tests a package built elsewhere)
+set -u
+. "$(dirname "$0")/lib.sh"
+# RFC 8032 test 1: the spec's examples are signed with it
+printf '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60\n' > "$T/keys/test1.key"
+N=$(free)
+E=$(spawn n --dir n --name n --listen 127.0.0.1:$N)
+check "the node starts" waitport $N
+CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" "$N" "$T/root/n/node" "$E" <<'PY' || fails=$((fails + 1))
+import hashlib, os, socket, sys, time
+exec(open(os.environ["CLIENT"]).read())
+N, STORE, ENTRY = sys.argv[4:7]
+bad = []
+def check(name, cond, info=""):
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  ({info!r})"[:300]))
+    if not cond: bad.append(name)
+def admit_text(sig, text):
+    t = text.encode() if isinstance(text, str) else text
+    return req(N, f"admit {sig} {len(t)}\n".encode() + t)
+def head(): return req(N, b"head\n")[len(b"ok 64\n"):].decode() if req(N, b"head\n").startswith(b"ok 64") else ""
+def body(r): return r.split(b"\n", 1)[1]
+
+# 1, 2: the example of 2.2, signed as in 2.4. Its parents aren't held, so the node gets as far as
+# rule 6: the text parsed, its id is the spec's, and the signature verified
+EX = ("field 1\nauthor d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\nscope chat/main\n"
+      "kind chat.msg\ntime 1793541600000\nparent 0f2c" + "0" * 60 + "\nparent 9a71" + "0" * 60 + "\nbody 36\n"
+      "from colin\nin general\n\nhello, field\n")
+EXSIG = "0b7f450ad2cc9fb24a574d384c53659993361e69c04ffefebd73150257977361508ea40eba3849c81badf7b9ba37a8c933aecbfe23ffd12975b0888adc3c9c06"
+check("1. the example is 317 bytes, its id the spec's", len(EX.encode()) == 317 and
+      hashlib.sha256(EX.encode()).hexdigest() == "30fdea09da769f26364a0e579d1b126e41d50aa8c8d167b271052f27af3a6148")
+check("2. signing the id's hex with the test-1 seed gives the spec's sig", sign("test1", hashlib.sha256(EX.encode()).hexdigest()) == EXSIG)
+r = admit_text(EXSIG, EX)
+check("1, 2. the node reads it and verifies its signature (missing parent 0f2c...)", r.endswith(b"error: missing parent 0f2c" + b"0" * 60), r)
+r = admit_text(EXSIG[:-1] + ("0" if EXSIG[-1] != "0" else "1"), EX)
+check("2. a wrong signature: bad signature", body(r) == b"error: bad signature", r)
+raw = ev(f'(match (sign "test1" (hex->bytes "{hashlib.sha256(EX.encode()).hexdigest()}")) ((ok v) v) ((err e) ""))')
+if len(raw) == 128:
+    check("2. the signature over the 32 raw hash bytes does not verify", body(admit_text(raw, EX)) == b"error: bad signature")
+
+# 3. parse refusals (2.6)
+W = pub("w")
+def text(scope="x/a", body_="hi", parents=(), links=(), kind="x.note", t="1700000000000", head_="field 1"):
+    ps = "".join(f"parent {p}\n" for p in parents); ls = "".join(f"link {l}\n" for l in links)
+    return f"{head_}\nauthor {W}\nscope {scope}\nkind {kind}\ntime {t}\n{ps}{ls}body {len(body_.encode())}\n{body_}"
+A, B = "1" * 64, "2" * 64
+cases = [
+    ("parents out of order", text(parents=(B, A)), "not canonical"),
+    ("a parent repeated", text(parents=(A, A)), "not canonical"),
+    ("a link before a parent", text().replace("body 2", f"link x\nparent {A}\nbody 2"), "missing body line"),
+    ("body 37 on a 36-byte body", text(body_="x" * 36).replace("body 36", "body 37"), "wrong body length"),
+    ("a body of 16385 bytes", text(body_="x" * 16385), "body too long"),
+    ("time 12a", text(t="12a"), "bad time"),
+    ("field 2", text(head_="field 2"), "not a field 1 event"),
+    ("a trailing byte after the body", text() + "x", "wrong body length"),
+]
+for name, t, why in cases:
+    r = admit_text(sign("w", hashlib.sha256(t.encode()).hexdigest()), t)
+    check(f"3. {name}: {why}", body(r) == ("error: " + why).encode(), r)
+
+# 4. repeat: its id again, no seen event, even with a wrong sig
+e = event("w", "x/rep", "once")
+r1 = admit(N, e); h1 = head()
+r2 = admit_text("0" * 128, e[2])
+check("4. a repeat returns its id", r1 == r2 == b"ok 64\n" + e[0].encode(), (r1, r2))
+check("4. and adds no seen event, even with a wrong sig", head() == h1)
+
+# 5. order
+p = event("w", "x/order", "parent"); c = event("w", "x/order", "child", parents=[p[0]])
+r = admit(N, c)
+check("5. an event whose parent isn't held: missing parent <id>", body(r) == f"error: missing parent {p[0]}".encode(), r)
+admit(N, p)
+check("5. after the parent, the same event is admitted", admit(N, c) == b"ok 64\n" + c[0].encode())
+
+# 6. rules (5): the node reads its rules file on every admit
+K1, K2 = pub("k1"), pub("k2")
+open(f"{STORE}/rules", "w").write(f"chat/ {K1}\nchat/main {K2}\n")
+def ok_(r): return r.startswith(b"ok 64")
+check("6. K2 may write chat/main", ok_(admit(N, event("k2", "chat/main", "a"))))
+r = admit(N, event("k1", "chat/main", "b"))
+check("6. K1 may not", body(r) == b"error: author may not write to this scope", r)
+check("6. K1 may write chat/x", ok_(admit(N, event("k1", "chat/x", "c"))))
+check("6. nobody may write github/x", body(admit(N, event("k1", "github/x", "d"))) == b"error: author may not write to this scope")
+open(f"{STORE}/rules", "w").write("")
+check("6. with an empty rules file, anyone may write anything", ok_(admit(N, event("w", "github/x", "e"))))
+
+# 7. the seen chain: S(E1) then S(E2), signed by the node's key, in field/seen/<name>
+h0 = head()
+e1 = event("w", "x/seen", "one", kind="x.one"); e2 = event("w", "x/seen", "two", kind="x.two")
+admit(N, e1); s1 = head(); admit(N, e2); s2 = head()
+def get(i):
+    r = req(N, f"get {i}\n".encode()); return body(r).decode() if r.startswith(b"ok ") else None
+f1, f2 = get(s1), get(s2)
+NK = pub("n")
+check("7. each admit adds one seen event: head is S2", s1 != s2 and h0 not in (s1, s2) and f1 and f2)
+check("7. S1: the node's key, field/seen/n, field.seen, parent the head before, body <E1> <scope> <kind>",
+      f1 and f"\nauthor {NK}\nscope field/seen/n\nkind field.seen\n" in f1 and f"\nparent {h0}\n" in f1 and
+      f1.endswith(f"{e1[0]} x/seen x.one\n"), f1)
+check("7. S2: parent S1, body <E2> ...", f2 and f"\nparent {s1}\n" in f2 and f2.endswith(f"{e2[0]} x/seen x.two\n"), f2)
+r = req(N, f"follow {h0} - -\n".encode())
+want = f"{s2} 0\n{e1[0]} x/seen x.one\n{e2[0]} x/seen x.two\n".encode()
+check("7. follow after them answers both, cursor S2, more 0", r == f"ok {len(want)}\n".encode() + want, r)
+r = req(N, f"follow {h0} x/seen x.t\n".encode())
+check("7. follow: scope exact, kind a prefix", body(r) == f"{s2} 0\n{e2[0]} x/seen x.two\n".encode(), r)
+check("8.3 follow with two words: err", req(N, b"follow -\n") == b"err 35\nfollow wants <after> <scope> <kind>")
+
+# 8. paging: 70 events after a cursor
+start = head()
+for i in range(70): admit(N, event("w", "x/page", f"p{i}"))
+def page(r):
+    lines = body(r).split(b"\n")
+    cur, more = lines[0].split()
+    recs, rest = [], b"\n".join(lines[1:])
+    while rest:
+        h, rest = rest.split(b"\n", 1); n = int(h.split()[3]); recs.append(h); rest = rest[n:]
+    return cur.decode(), int(more), recs
+# SPEC-node 13.8 says 64 then 6; field's code (server.wisp PAGE-BYTES, the node this repo copied and
+# field's own) also ends a page before it passes 16384 bytes, so these ~350-byte events come 46 and
+# 24. The spec is to say so (docs/FIELD.md, "Divergences"); this checks the code's rule.
+pages, cur, more = [], start, 1
+while more and len(pages) < 10:
+    r = req(N, f"pull {cur}\n".encode()); cur, more, recs = page(r); pages.append((len(recs), len(body(r)), more))
+check("8. pull pages: at most 64 entries, at most 16384 bytes, more 1 until the last",
+      all(n <= 64 and (b <= 16384 + 100 or n == 1) for n, b, m in pages) and [m for _, _, m in pages][-1] == 0
+      and all(m == 1 for _, _, m in pages[:-1]), pages)
+check("8. and they hold all 70, in order", sum(n for n, _, _ in pages) == 70, pages)
+check("8. then the same cursor and no entries", page(req(N, f"pull {cur}\n".encode())) == (cur, 0, []))
+fl = body(req(N, f"follow {start} - -\n".encode())).split(b"\n")
+check("8. follow pages by 16", fl[0].endswith(b" 1") and len([l for l in fl[1:] if l]) == 16, fl[0])
+
+# 9. private
+h = head(); pe = event("w", "private/x", "secret"); admit(N, pe)
+fp = body(req(N, f"follow {h} - -\n".encode())); pp = page(req(N, f"pull {h}\n".encode()))
+check("9. a private/ event is in no follow page, and the cursor moves past it",
+      pe[0].encode() not in fp and fp.split(b" ")[0].decode() == head(), fp)
+check("9. nor in a pull page, the cursor past it", pp[2] == [] and pp[0] == head(), pp)
+check("9. get of its id: no such event", req(N, f"get {pe[0]}\n".encode()) == b"err 13\nno such event")
+
+# 10. framing
+s = socket.create_connection(("127.0.0.1", int(N)), timeout=10)
+s.sendall(b"he"); time.sleep(0.3); s.sendall(b"ad\n")
+check("10. a request split across reads is answered once", recv_reply(s).startswith(b"ok "))
+s.sendall(b"head\nget " + b"0" * 64 + b"\n")
+a, b_ = recv_reply(s), recv_reply(s)
+check("10. two requests in one read get two replies, in order", a.startswith(b"ok ") and b_ == b"err 13\nno such event", (a, b_))
+s.sendall(b"x" * 20001); time.sleep(0.5)
+r = recv_reply(s)
+try: closed = s.recv(10) == b""
+except Exception: closed = True
+check("10. over 20000 bytes buffered: request too large, and closed", r == b"err 17\nrequest too large" and closed, r)
+check("8.1 an unknown verb", req(N, b"nope\n") == b"err 15\nunknown request")
+
+# 11. watch
+w = socket.create_connection(("127.0.0.1", int(N)), timeout=10); w.sendall(b"watch\n")
+first = recv_reply(w)
+check("11. watch answers the head now", first == b"ok 64\n" + head().encode(), first)
+we = event("w", "x/watch", "w"); admit(N, we); time.sleep(0.5)
+n1 = recv_reply(w)
+check("11. another connection's admit: ok 64 and the new head", n1 == b"ok 64\n" + head().encode(), n1)
+admit(N, we); w.settimeout(1.5)
+try: n2 = w.recv(100)
+except socket.timeout: n2 = b""
+check("11. nothing after a repeat admit", n2 == b"", n2)
+
+# 8.8-8.10 blobs
+# text bytes: a blob that isn't UTF-8 traps the compiled node (a wisp compiler bug, ilse 12-09;
+# field's node too), so that case is at the end, as a known failure
+data = ("blob " * 600).encode(); h = hashlib.sha256(data).hexdigest()
+check("8.9 has-blob of one it lacks: 0", req(N, f"has-blob {h}\n".encode()) == b"ok 1\n0")
+r = req(N, f"put-blob {h} {len(data)}\n".encode() + data)
+check("8.10 put-blob keeps it, answers its name", r == b"ok 64\n" + h.encode(), r)
+check("8.9 then has-blob: 1", req(N, f"has-blob {h}\n".encode()) == b"ok 1\n1")
+check("8.8 blob gives its bytes", req(N, f"blob {h}\n".encode()) == f"ok {len(data)}\n".encode() + data)
+r = req(N, f"put-blob {'0' * 64} 3\nabc".encode())
+check("8.10 bytes that don't hash to the name are refused", body(r) == b"the bytes don't hash to the name", r)
+r = req(N, f"put-blob {h} 2097153\n".encode())
+check("8.10 over 2 MB: the blob is too large", body(r) == b"the blob is too large", r)
+
+# 12. restart: an unseen marker with its event file is recorded when the node starts again (here
+# the entry starting it again after it ends, which is test-entry's too)
+re_ = event("w", "x/restart", "left unseen")
+d = f"{STORE}/events/{re_[0][:2]}"; os.makedirs(d, exist_ok=True)
+open(f"{d}/{re_[0][2:]}", "w").write(f"sig {re_[1]}\n{re_[2]}")
+open(f"{STORE}/unseen/{re_[0]}", "w").write("")
+h = head()
+node = [l for l in ev("(list-actors)").split("(actor-info ") if '"field-node-node"' in l][0].split('"')[1]
+ev(f'(kill-actor "{node}")')
+def recorded():
+    try: return re_[0].encode() in req(N, f"follow {h} - -\n".encode(), timeout=2)
+    except Exception: return False
+end = time.time() + 30
+while time.time() < end and not recorded(): time.sleep(0.5)
+check("12. started again, the node records the unseen event", recorded())
+check("12. and its marker is gone", not os.path.exists(f"{STORE}/unseen/{re_[0]}"))
+# KNOWN (0334, wisp's compiler): a put-blob of bytes that aren't UTF-8 traps the compiled node's
+# bytes->string. Not counted as a failure until wisp is fixed; what is checked is that the entry
+# starts the node again, so the node is back
+data = bytes(range(256)) * 4; h = hashlib.sha256(data).hexdigest()
+try: r = req(N, f"put-blob {h} {len(data)}\n".encode() + data)
+except Exception as e: r = str(e).encode()
+print(("ok   " if r == b"ok 64\n" + h.encode() else "KNOWN ") + f"8.10 a blob of bytes that aren't UTF-8 ({r[:40]!r})")
+def up():
+    try: return req(N, b"head\n", timeout=2).startswith(b"ok ")
+    except Exception: return False
+end = time.time() + 30
+while time.time() < end and not up(): time.sleep(0.5)
+check("after it, the node is back (its entry started it again)", up())
+sys.exit(1 if bad else 0)
+PY
+finish

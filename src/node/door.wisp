@@ -90,7 +90,10 @@
                 (let (n (if (< (length w) 3) -1 (str->num (list-get w 2))))
                   (if (< n 0) (begin (tcp-send cid (reply "err" (string-append verb " wants <name> <len>"))) (drain cid rest))
                     (if (< (if (string=? verb "admit") MAX-REQUEST MAX-BLOB) n)
-                      (begin (tcp-send cid (reply "err" "request too large")) (close-conn cid) "")
+                      ; a put-blob over MAX-BLOB is "the blob is too large" (SPEC-node 8.10; field's door
+                      ; says "request too large", docs/FIELD.md)
+                      (begin (tcp-send cid (reply "err" (if (string=? verb "admit") "request too large" "the blob is too large")))
+                             (close-conn cid) "")
                       (if (< (string-len rest) n) buf
                         (begin
                           (tcp-send cid (ask (string-append (substring buf 0 j) "\n" (substring rest 0 n))))

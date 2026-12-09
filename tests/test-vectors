@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# tests/test-vectors — field's own vector runners, at the pinned commit (tests/field.env), run
+# unchanged against this repo's modules: a directory laid out as a field checkout, its tests/ from
+# field and its eventmodel.wisp and idmodel.wisp from src/node/ (the ones compiled into the store).
+#   - tests/test-eventmodel: the event parser on field's corpus (SPEC-node 2.6), every reason exact
+#   - tests/vectors/id/run: identities (SPEC-id), what the node's `id` rule admits (SPEC-node 5)
+# test-conformance runs the same parser compiled, through the package's admit.
+#   tests/test-vectors   (THEATER_REPL; FIELD_SRC=<field at FIELD_COMMIT> skips the fetch)
+set -u
+H=$(cd "$(dirname "$0")/.." && pwd); TR=${THEATER_REPL:-theater-repl}
+FIELD=$("$H/tests/field-src") || { echo "test-vectors: FAILED (can't fetch field)"; exit 1; }
+T=$(mktemp -d); trap 'rm -rf "${T:?}"' EXIT
+mkdir -p "$T/field/tests"
+cp -r "$FIELD/tests/vectors" "$FIELD/tests/eventmodel-corpus" "$FIELD/tests/test-eventmodel" "$T/field/tests/"
+cp "$H/src/node/eventmodel.wisp" "$H/src/node/idmodel.wisp" "$T/field/"
+# the runners' shared daemon (vectors/chat/run) loads chatmodel on start: field's own, as harness
+cp "$FIELD/chatmodel.wisp" "$T/field/"
+# field's runners call theater-repl by name
+mkdir -p "$T/bin"; ln -s "$(command -v "$TR")" "$T/bin/theater-repl"; export PATH=$T/bin:$PATH
+fails=0
+THEATER_REPL=theater-repl "$T/field/tests/test-eventmodel" | tail -3 || fails=$((fails + 1))
+python3 "$T/field/tests/vectors/id/run" || fails=$((fails + 1))
+[ $fails = 0 ] && echo "test-vectors: ok" || { echo "test-vectors: FAILED ($fails)"; exit 1; }

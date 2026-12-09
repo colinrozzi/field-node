@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# tests/field-src [DIR] — field at FIELD_COMMIT (tests/field.env) in DIR (default .cache/field-<commit>),
+# fetched once by its commit id; prints the directory. FIELD_SRC=<a checkout at that commit> skips
+# the fetch. tests/field-src --release DIR: field's FIELD_RELEASE packages and manifest templates in
+# DIR (default .cache/field-<release>), each package checked against its sha256 here.
+set -eu
+H=$(cd "$(dirname "$0")/.." && pwd); . "$H/tests/field.env"
+if [ "${1:-}" = --release ]; then
+  D=${2:-$H/.cache/field-$FIELD_RELEASE}; mkdir -p "$D"
+  for p in node peer gate; do
+    for f in "field-$p.wasm" "field-$p.toml"; do
+      [ -s "$D/$f" ] || curl -fsSL -o "$D/$f" "$FIELD_REPO/releases/download/$FIELD_RELEASE/$f"
+    done
+    want=$(eval echo "\$FIELD_$(echo $p | tr a-z A-Z)_SHA256")
+    got=$(sha256sum "$D/field-$p.wasm" | cut -d' ' -f1)
+    [ "$got" = "$want" ] || { echo "field-src: field-$p.wasm is $got, not $want" >&2; rm -f "$D/field-$p.wasm"; exit 1; }
+  done
+  echo "$D"; exit 0
+fi
+if [ -n "${FIELD_SRC:-}" ]; then
+  [ "$(git -C "$FIELD_SRC" rev-parse HEAD)" = "$FIELD_COMMIT" ] || { echo "field-src: $FIELD_SRC isn't at $FIELD_COMMIT" >&2; exit 1; }
+  echo "$FIELD_SRC"; exit 0
+fi
+D=${1:-$H/.cache/field-$FIELD_COMMIT}
+if [ ! -d "$D/.git" ] || [ "$(git -C "$D" rev-parse HEAD 2>/dev/null)" != "$FIELD_COMMIT" ]; then
+  rm -rf "$D"; mkdir -p "$D"
+  git -C "$D" init -q && git -C "$D" fetch -q --depth 1 "$FIELD_REPO" "$FIELD_COMMIT" && git -C "$D" checkout -q FETCH_HEAD
+fi
+echo "$D"

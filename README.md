@@ -77,6 +77,11 @@ child without a block keeps its spawner's grant:
 | **peer** | `<dir>/peer` | connect: the door and each remote gate; client TLS, certificates verified | the keys in its `tls:` addresses | no runtime, no process, no listen |
 | **gate** | read `<dir>/gate`, write only `<dir>/gate/gate` | listen: its public address with TLS; connect: the door | its own | no runtime, no process |
 
+**The gate's caps** (ticket 0342): at most 256 clients at once, and 8 from one source host; a
+client over either is closed at once, before TLS (`src/gate/gate.wisp`, `tests/test-gate-caps`). A
+joined client holds two descriptors (it and its node connection), so a flood stays under the
+process's 1024 and can't stop the node's own listener.
+
 So the gate can't write the store, the peer reaches the node only as a client, and only the node
 holds the key its seen chain is signed with. `tests/test-entry` checks each child's manifest as
 theater holds it.
@@ -106,6 +111,7 @@ Each test runs its own throwaway daemon (never the one on :7777), in the dev she
 nix develop -c tests/test-vectors        # field's vectors (pinned, tests/field.env) on this repo's modules
 nix develop -c tests/test-conformance    # SPEC-node 13 on the package, through its door
 nix develop -c tests/test-entry          # the entry, its children, their grants, two nodes syncing through their gates
+nix develop -c tests/test-gate-caps      # the gate's caps per source and in all (0342)
 nix develop -c tests/test-interop        # beside field's frozen node (its release packages): both ways, each gate
 nix develop -c tests/test-reproducible   # two builds, the same bytes
 ```

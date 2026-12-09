@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# tests/test-gate-caps — the gate's connection caps (ticket 0342, lux): per source host and in all,
+# a client over either closed at once, so a flood can't take the descriptors the node needs.
+#   - one source opening more than MAX-PER-SOURCE (8) is refused past it; another source still
+#     gets through the handshake
+#   - the slots come back: when its clients close, and when Theater drops a client that never
+#     finished TLS (its 10 s deadline)
+#   - at MAX-CLIENTS (256, from 32 sources) the next client is refused, and the node's loopback
+#     door still answers
+# Sources are loopback addresses 127.0.0.x (Linux routes all of 127/8 to lo).
+#   tests/test-gate-caps   (THEATER_REPL; FIELD_NODE=<wasm>)
+set -u
+. "$(dirname "$0")/lib.sh"
+N=$(free); G=$(free)
+mkdir -p "$T/root/c/gate"; printf 'listed %s\n' "$(pub listed)" > "$T/root/c/gate/gate-keys"
+spawn c --dir c --name c --listen 127.0.0.1:$N --gate 127.0.0.1:$G --gate-key cgate --cert "$CERT" --tls-key "$TLSKEY" >/dev/null
+check "the node and its gate listen" both $N $G
+CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" "$N" "$G" "$T/tls/ca.pem" <<'PY' || fails=$((fails + 1))
+import os, socket, ssl, sys, time
+exec(open(os.environ["CLIENT"]).read())
+N, G, CA = sys.argv[4:7]
+bad = []
+def check(name, cond, info=""):
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  ({info!r})"[:300]))
+    if not cond: bad.append(name)
+def conn(src):
+    s = socket.socket(); s.bind((src, 0)); s.settimeout(5); s.connect(("127.0.0.1", int(G))); return s
+def refused(s, wait=1.5):
+    # closed by the gate at once: EOF (or a reset) within the wait; a counted one stays open
+    s.settimeout(wait)
+    try: return s.recv(10) == b""
+    except socket.timeout: return False
+    except OSError: return True
+def handshake(src):
+    ctx = ssl.create_default_context(cafile=CA)
+    s = socket.socket(); s.bind((src, 0)); s.settimeout(10); s.connect(("127.0.0.1", int(G)))
+    t = ctx.wrap_socket(s, server_hostname="localhost"); t.sendall(b"hello\n")
+    ch = t.recv(200)
+    if not ch.startswith(b"challenge "): return b"no challenge: " + ch
+    t.sendall(f"auth listed {sign('listed', 'field-gate ' + ch.split()[1].decode())}\n".encode())
+    r = t.recv(10); t.close(); return r
+
+held = [conn("127.0.0.1") for _ in range(8)]
+time.sleep(1)
+check("one source: 8 clients are let in", not any(refused(s, 0.2) for s in held))
+check("its 9th is closed at once", refused(conn("127.0.0.1")))
+check("another source still gets through the handshake", handshake("127.0.0.2") == b"ok\n")
+for s in held: s.close()
+time.sleep(1)
+check("when they close, the source's slots come back", handshake("127.0.0.1") == b"ok\n")
+
+# slots held by clients that never finish TLS come back at Theater's 10 s deadline
+held = [conn("127.0.0.3") for _ in range(8)]
+time.sleep(0.5)
+check("8 silent clients from one source hold its slots", refused(conn("127.0.0.3")))
+time.sleep(12)
+check("after the TLS deadline drops them, the source gets through again", handshake("127.0.0.3") == b"ok\n")
+for s in held: s.close()
+
+# the total: 32 sources x 8
+# all of it within Theater's 10 s TLS deadline, which would free the slots: the clients are checked
+# together (select: a closed one reads as ready), not one after another
+import select
+flood = [conn(f"127.0.1.{i}") for i in range(1, 33) for _ in range(8)]
+# Theater hands each accepted connection on from a task of its own, so on-connection needn't come
+# in connect order: the 257th comes once the 256 have been counted
+time.sleep(1.5)
+extra = conn("127.0.2.1")
+ready, _, _ = select.select(flood + [extra], [], [], 1.5)
+check("256 clients from 32 sources are let in", not any(s in ready for s in flood), sum(s in ready for s in flood))
+check("the 257th, from a new source, is closed at once", extra in ready and refused(extra, 0.1))
+check("the node's loopback door still answers", req(N, b"head\n").startswith(b"ok "))
+for s in flood: s.close()
+time.sleep(1)
+check("when they close, the gate lets a client in again", handshake("127.0.2.2") == b"ok\n")
+sys.exit(1 if bad else 0)
+PY
+finish

@@ -1,0 +1,103 @@
+# field-node's manifest template: field-node.wasm is bundled against this file (`bundle --manifest`),
+# so the package imports exactly these handlers' interfaces. A host writes its own manifest from it:
+# the same handler types (a missing one fails the spawn), every grant stated, the @NAMES@ filled in.
+#
+# This is the entry actor (src/entry.wisp). It starts three children from this same package, each
+# from an inline manifest with only what that part needs (README, "Grants"):
+#   node  store dir, the door's listen, its own key, df, random, runtime for its door's children
+#   peer  connect to the node and to each remote's gate (TLS, certificates verified), its gate keys
+#   gate  listen on the public address with TLS, connect to the node, its own key
+# An actor grants only what it holds, so the entry holds the union of the three, and uses none of
+# it itself but the runtime (to spawn them), lifecycle (to watch them) and messages from them.
+#
+#   @PACKAGE@   where the host put field-node.wasm
+#   @STATE@     the filesystem handler's root: the host root actor's own ("/" under colinrozzi/root)
+#   @DIR@       the node's directory under it, no leading / ("var/lib/field-node"): node/ (the
+#               store), peer/ (cursors), gate/ (gate-keys, installed by the host, and gate/ state)
+#   @PARTS@     which parts run: node,peer,gate (a desktop with no public door: node,peer)
+#   @NAME@      the node's name, and the key its seen chain is signed with
+#   @LISTEN@    the node's door, loopback
+#   @PEERS@     name=addr,... (peer): addr host:port or tls:<sni>:<host>:<port>:<key>
+#   @REMOTES@   each peer's host:port (peer): several as a", "b inside the one quoted string
+#   @PEER_KEYS@ the <key> of each tls: peer, the same way (peer)
+#   @CA_CERT@   the CA the remote gates' certificates are checked against (peer); without one (the
+#               web roots, as for a public certificate) arg ca-cert is - and ca_cert is dropped
+# bin/field-node-manifest writes a manifest from the site values, the unused parts dropped.
+#   @GATE@      the gate's public address (gate)
+#   @GATE_KEY@  the gate's key, which signs only its nonces (gate)
+#   @CERT@ @TLSKEY@  the server certificate and key (gate); theater requires a child's to be its
+#               spawner's exactly (under colinrozzi/root, root's own)
+# Without the gate: drop its four args, @GATE@ from allowed_listen, @GATE_KEY@ from keys, and
+# server_tls. Without the peer: drop arg peers, the remotes from allowed_connect, the peer keys from
+# keys, arg ca-cert, and client_tls. Each grant the entry doesn't hold is one no child of it can be given.
+name = "field-node"
+version = "0.1.0"
+package = "@PACKAGE@"
+initial_state = "start entry.wisp\narg root @STATE@\narg dir @DIR@\narg package @PACKAGE@\narg parts @PARTS@\narg name @NAME@\narg listen @LISTEN@\narg peers @PEERS@\narg ca-cert @CA_CERT@\narg gate @GATE@\narg gate-key @GATE_KEY@\narg cert @CERT@\narg tls-key @TLSKEY@"
+
+[[handler]]
+type = "self"
+
+[[handler]]
+type = "timer"
+
+[[handler]]
+type = "filesystem"
+path = "@STATE@"
+
+[[handler]]
+type = "lifecycle"
+# the entry monitors its children; each child links to it (so they stop with it), and the node's
+# door and forwarders link to the node
+monitor = true
+
+[[handler]]
+type = "message-server"
+# the node says when it serves; the node's door and forwarders message the node
+senders = ["children"]
+
+[[handler]]
+type = "runtime"
+
+[[handler]]
+type = "tcp"
+# the node's door (loopback) and the gate (public)
+allowed_listen = ["@LISTEN@", "@GATE@"]
+# the gate and the peer to the node; the peer to each remote's gate
+allowed_connect = ["@LISTEN@", "@REMOTES@"]
+# the gate upgrades each connection itself (gate.wisp), the peer each dial (peer.wisp), so theater
+# mustn't handshake first; the peer verifies the gates' certificates, never skip_verify
+server_tls = { enabled = true, cert = "@CERT@", key = "@TLSKEY@", auto_handshake = false }
+client_tls = { enabled = true, skip_verify = false, auto_handshake = false, ca_cert = "@CA_CERT@" }
+
+[[handler]]
+type = "process"
+# the node's store runs df before keeping a blob
+allowed_programs = ["df"]
+max_processes = 2
+
+[[handler]]
+type = "keys"
+# the node's (its seen chain), the gate's (its nonces), the peer's (the remote gates' challenges)
+keys = ["@NAME@", "@GATE_KEY@", "@PEER_KEYS@"]
+
+[[handler]]
+type = "random"
+# the node's door token
+
+# theater matches a policy's paths against the actor's own root (and narrows a child's by path text
+# against its spawner's), so a host roots the actor at @STATE@ = its own root, "/" for root, and
+# limits it to the one directory here; each child is limited to its part's directory under it
+[permission_policy.file_system]
+type = "restrict"
+[permission_policy.file_system.config]
+read = true
+write = true
+execute = false
+allowed_paths = ["/@DIR@"]
+write_paths = ["/@DIR@"]
+
+[permission_policy.runtime]
+type = "restrict"
+# children only: it spawns, watches and restarts its own three, nothing else
+config = { inspect = false, mutate = false, children = true }

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# tests/test-reproducible — two builds of field-node.wasm (bin/build) in different directories give
+# the same bytes, and, given FIELD_NODE (CI: the flake's), the same bytes as that build too. Run it
+# in the dev shell (nix develop), whose binaryen is the flake's: the bundler composes the package
+# with wasm-merge, so another binaryen can give other bytes.
+#   tests/test-reproducible   (THEATER_REPL; FIELD_NODE=<wasm> to compare with)
+set -u
+H=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "${T:?}"' EXIT
+a=$("$H/bin/build" "$T/one") && b=$("$H/bin/build" "$T/elsewhere/two") || { echo "test-reproducible: FAILED (build)"; exit 1; }
+sa=$(sha256sum < "$a" | cut -d' ' -f1); sb=$(sha256sum < "$b" | cut -d' ' -f1)
+fails=0
+[ "$sa" = "$sb" ] && echo "ok   two builds give the same bytes ($sa)" || { echo "FAIL two builds differ: $sa $sb"; fails=1; }
+if [ -n "${FIELD_NODE:-}" ]; then
+  sf=$(sha256sum < "$FIELD_NODE" | cut -d' ' -f1)
+  [ "$sa" = "$sf" ] && echo "ok   and the same as $FIELD_NODE" || { echo "FAIL $FIELD_NODE is $sf, this build $sa"; fails=1; }
+fi
+[ $fails = 0 ] && echo "test-reproducible: ok" || { echo "test-reproducible: FAILED"; exit 1; }

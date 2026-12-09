@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# tests/test-interop — field-node beside field's frozen node: field's FIELD_RELEASE packages
+# (tests/field.env, checked by sha256), each spawned from the release's own manifest template filled
+# in as a host fills it, on one scratch daemon with ours. Each side's peer goes through the other's
+# gate, so each implementation's gate handshake is met by the other's client.
+#   1. ours (node,peer) follows field's node (node,gate): an event at field's reaches ours (pull and
+#      the follow stream), and one at ours reaches field's (push), both through field's gate
+#   2. field's peer follows ours (node,gate): the same both ways, through our gate
+#   3. an event made at one and a reply to it made at the other reach both (parents cross)
+#   in 1 and 2 both: an event linking a blob crosses with its blob each way, and a private/ event
+#   crosses neither way
+#   tests/test-interop   (THEATER_REPL; FIELD_NODE=<wasm>)
+set -u
+. "$(dirname "$0")/lib.sh"
+R=$("$H/tests/field-src" --release) || { echo "test-interop: FAILED (field's release)"; exit 1; }
+CA=$T/tls/ca.pem
+NF=$(free); GF=$(free); NO=$(free); NO2=$(free); GO2=$(free)
+# fill FILE: the release's template with sed expressions, spawned under the boot session
+fill() { local t=$1; shift; sed "$@" "$R/$t.toml" > "$T/$t.$$.toml"; ev "(spawn-actor \"$T/$t.$$.toml\")" | grep -o '"[0-9a-f-]\{36\}"' | tr -d '"'; }
+mkdir -p "$T/root/f/gate" "$T/root/f/peer"
+# field's node and gate (field/package/field-node.toml, field-gate.toml)
+FN=$(fill field-node -e "s|@PACKAGE@|$R/field-node.wasm|g" -e "s|@KEY@|fnode|g" -e "s|@LISTEN@|127.0.0.1:$NF|g" \
+  -e "s|@STATE@|$T/root|g" -e "s|@DIR@|f/node|g")
+printf 'opeer %s\n' "$(pub opeer)" > "$T/root/f/gate/gate-keys"
+FG=$(fill field-gate -e "s|@PACKAGE@|$R/field-gate.wasm|g" -e "s|@KEY@|fgate|g" -e "s|@STORE@|127.0.0.1:$NF|g" \
+  -e "s|@LISTEN@|127.0.0.1:$GF|g" -e "s|@CERT@|$CERT|g" -e "s|@TLSKEY@|$TLSKEY|g" -e "s|@STATE@|$T/root|g" -e "s|@DIR@|f/gate|g")
+check "field's node and gate start" test -n "$FN" -a -n "$FG"
+waitport $NF; waitport $GF
+check "field's node and gate listen" listening $GF
+# 1. ours, node and peer, following field's through its gate
+O=$(spawn o --dir o --name o --listen 127.0.0.1:$NO --peer field=tls:localhost:127.0.0.1:$GF:opeer --ca-cert "$CA")
+check "ours (node,peer) starts" waitport $NO
+
+CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" <<PY || fails=$((fails + 1))
+import os, sys, time
+exec(open(os.environ["CLIENT"]).read())
+NF, NO = "$NF", "$NO"
+SF, SO = "$T/root/f/node", "$T/root/o/node"
+bad = []
+def check(name, cond, info=""):
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  ({info!r})"[:300]))
+    if not cond: bad.append(name)
+def has(port, eid): return req(port, f"get {eid}\n".encode()).startswith(b"ok ")
+def until(f, secs=40):
+    end = time.time() + secs
+    while time.time() < end:
+        if f(): return True
+        time.sleep(0.5)
+    return False
+a = event("w", "x/interop", "made at field's"); check("1. an admit at field's node", admit(NF, a).startswith(b"ok 64"))
+check("1. reaches ours (our peer, through field's gate)", until(lambda: has(NO, a[0])))
+b = event("w", "x/interop", "made at ours"); check("1. an admit at ours", admit(NO, b).startswith(b"ok 64"))
+check("1. reaches field's (our peer's push, through field's gate)", until(lambda: has(NF, b[0])))
+c = event("w", "x/interop", "live, at field's", parents=[a[0], b[0]]); admit(NF, c)
+check("1. and a live one, with parents from both (the follow stream)", until(lambda: has(NO, c[0]), 20))
+r1, r2 = req(NF, f"get {c[0]}\n".encode()), req(NO, f"get {c[0]}\n".encode())
+check("1. both serve the same event file", r1 == r2, (r1[:60], r2[:60]))
+# blobs, both ways through field's gate (SPEC-node 9.4: the peer's has-blob, blob, put-blob)
+h1, l1, r = blob(NF, b"a blob made at field's\n" * 50)
+bf = event("w", "x/blob", "links a blob, at field's", links=[l1]); admit(NF, bf)
+check("1. an event made at field's reaches ours with its blob", until(lambda: has(NO, bf[0]) and has_blob(NO, h1)))
+h2, l2, r = blob(NO, b"a blob made at ours\n" * 50)
+bo = event("w", "x/blob", "links a blob, at ours", links=[l2]); admit(NO, bo)
+check("1. an event made at ours reaches field's with its blob", until(lambda: has(NF, bo[0]) and has_blob(NF, h2)))
+# private/: neither way, by pull or the follow stream (checked on disk: get never serves one)
+pf, po = event("w", "private/x", "field's own"), event("w", "private/x", "ours")
+admit(NF, pf); admit(NO, po)
+mf = event("w", "x/after-private", "after them, at field's"); admit(NF, mf)
+mo = event("w", "x/after-private", "after them, at ours"); admit(NO, mo)
+check("1. the events after them cross", until(lambda: has(NO, mf[0]) and has(NF, mo[0])))
+check("1. a private/ event crosses neither way", stored(SF, pf[0]) and stored(SO, po[0])
+      and not stored(SO, pf[0]) and not stored(SF, po[0]))
+sys.exit(1 if bad else 0)
+PY
+
+# 2. field's peer following ours through our gate: ours runs node,gate only
+mkdir -p "$T/root/o2/gate"; printf 'fpeer %s\n' "$(pub fpeer)" > "$T/root/o2/gate/gate-keys"
+O2=$(spawn o2 --dir o2 --name o2 --listen 127.0.0.1:$NO2 --gate 127.0.0.1:$GO2 --gate-key o2gate --cert "$CERT" --tls-key "$TLSKEY")
+check "ours (node,gate) starts" both $NO2 $GO2
+# field's peer template has no ca_cert (a public certificate needs none); the host adds the test CA,
+# its spawner's own
+FP=$(fill field-peer -e "s|@PACKAGE@|$R/field-peer.wasm|g" -e "s|@IN@|o2|g" -e "s|@OUT@|o2-push|g" \
+  -e "s|@REMOTE@|tls:localhost:127.0.0.1:$GO2:fpeer|g" -e "s|@KEY@|fpeer|g" -e "s|@LOCAL@|127.0.0.1:$NF|g" \
+  -e "s|@GATE@|127.0.0.1:$GO2|g" -e "s|@STATE@|$T/root|g" -e "s|@DIR@|f/peer|g" \
+  -e "s|auto_handshake = false }|auto_handshake = false, ca_cert = \"$CA\" }|")
+check "field's peer starts" test -n "$FP"
+CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" <<PY || fails=$((fails + 1))
+import os, sys, time
+exec(open(os.environ["CLIENT"]).read())
+NF, NO2 = "$NF", "$NO2"
+SF, SO2 = "$T/root/f/node", "$T/root/o2/node"
+bad = []
+def check(name, cond, info=""):
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  ({info!r})"[:300]))
+    if not cond: bad.append(name)
+def has(port, eid): return req(port, f"get {eid}\n".encode()).startswith(b"ok ")
+def until(f, secs=40):
+    end = time.time() + secs
+    while time.time() < end:
+        if f(): return True
+        time.sleep(0.5)
+    return False
+d = event("w", "x/interop2", "made at ours"); check("2. an admit at ours (node,gate)", admit(NO2, d).startswith(b"ok 64"))
+check("2. reaches field's (field's peer, through our gate)", until(lambda: has(NF, d[0])))
+check("2. and field's earlier events reach ours (field's peer's push, through our gate)",
+      until(lambda: all(has(NO2, x) for x in [l.split()[0].decode() for l in
+            req(NF, b"follow - x/interop -\n").split(b"\n")[2:] if l])))
+e = event("w", "x/interop2", "live, at field's", parents=[d[0]]); admit(NF, e)
+check("3. a reply made at field's to an event made at ours reaches ours", until(lambda: has(NO2, e[0]), 20))
+f = event("w", "x/interop2", "live, at ours", parents=[e[0]]); admit(NO2, f)
+check("3. and a reply to it made at ours reaches field's", until(lambda: has(NF, f[0]), 20))
+h3, l3, r = blob(NO2, b"a blob made at ours, for field's peer\n" * 50)
+b3 = event("w", "x/blob2", "links a blob, at ours", links=[l3]); admit(NO2, b3)
+# field's peer fetches a blob that came with a streamed event only at its next minute tick (its
+# peer-package; field-node's peer starts its blob tick at once, docs/FIELD.md 5): up to 90 s
+check("2. an event made at ours reaches field's with its blob (field's peer, our gate; within its minute tick)",
+      until(lambda: has(NF, b3[0]) and has_blob(NF, h3), 90))
+h4, l4, r = blob(NF, b"a blob made at field's, for ours\n" * 50)
+b4 = event("w", "x/blob2", "links a blob, at field's", links=[l4]); admit(NF, b4)
+check("2. and one made at field's reaches ours with its blob (field's peer's push, our gate; within its minute tick)",
+      until(lambda: has(NO2, b4[0]) and has_blob(NO2, h4), 90))
+pf, po = event("w", "private/y", "field's own"), event("w", "private/y", "ours")
+admit(NF, pf); admit(NO2, po)
+mf = event("w", "x/after-private2", "at field's"); admit(NF, mf)
+mo = event("w", "x/after-private2", "at ours"); admit(NO2, mo)
+check("2. the events after them cross", until(lambda: has(NO2, mf[0]) and has(NF, mo[0])))
+check("2. a private/ event crosses neither way", stored(SF, pf[0]) and stored(SO2, po[0])
+      and not stored(SO2, pf[0]) and not stored(SF, po[0]))
+# a blob of bytes that aren't UTF-8 waits for a FIELD_RELEASE built with wisp v0.1.88 (#203):
+# field v0.1.36's node is compiled on v0.1.84 and traps on one (0334). Between field-node's own
+# nodes it crosses both ways in tests/test-entry
+sys.exit(1 if bad else 0)
+PY
+grep -q "field-peer: o2: " "$T/daemon.log" && grep "field-peer: o2" "$T/daemon.log" | tail -2
+finish

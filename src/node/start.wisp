@@ -1,0 +1,21 @@
+; node/start.wisp — the node: the store and its seen chain (SPEC-node 2-8), as a child of the entry
+; actor (src/entry.wisp), from its inline manifest. Field's node.wisp (release-0.1), shaped: it links
+; to the entry first, so it ends with it, and tells it once it serves.
+;   arg parent <id>          the entry actor, which it links to and reports to
+;   arg store <name>         the store's name, and the key its seen events are signed with
+;   arg dir <dir>            its directory, relative to the filesystem root (paths.wisp)
+;   arg listen <host:port>   its door's address (loopback; a gate relays to it)
+;   arg package <ref>        this package, which its door and forwarders run too
+; Its door and forwarders are its own children, spawned from inline manifests (server.wisp).
+(require paths "common/paths.wisp")
+(match (field-dir-set! (start-arg "dir")) ((ok d) d) ((err e) (error (string-append "arg dir: " e))))
+(require server "./server.wisp")
+(event-buffer 64)
+(define PARENT (start-arg "parent"))
+(match (link PARENT) ((ok x) x) ((err e) (error (string-append "the node can't link to the entry: " e))))
+(define on-request (lambda (e) (field-request e)))
+(define on-message (lambda (e) (field-node-message e)))
+(define on-tick (lambda (n) (field-tick n)))
+(match (field-package-serve (start-arg "store") (start-arg "listen") (start-arg "package") "node")
+  ((ok door) (msg-send PARENT (string-append "node serving " door)))
+  ((err e) (error (string-append "the node can't serve: " e))))

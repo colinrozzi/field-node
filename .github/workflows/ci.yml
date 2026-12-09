@@ -1,0 +1,57 @@
+# field-node's CI, on every pull request and push to main: build the package with nix (the pinned
+# wisp, WISP and flake.nix) and check it is reproducible, then the tests, each on a throwaway
+# daemon, against that one package: field's vectors at the pinned commit (tests/field.env), the
+# SPEC-node 13 conformance test, the entry and its children, and interop with field's frozen node
+# (its release packages, by sha256), syncing both ways through each other's gates.
+# pull_request only (never pull_request_target), a read-only token, actions pinned by commit.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: the pinned wisp is the one WISP names
+        run: grep -q "releases/download/$(tr -d '[:space:]' < WISP)/theater-repl-linux-x86_64" flake.nix
+      - name: build, then build again and compare (nix --rebuild fails on any byte that differs)
+        run: |
+          nix build .#field-node -L
+          nix build .#field-node --rebuild
+          cat result/field-node.wasm.sha256
+          mkdir dist && cp result/* dist/
+      - name: bin/build in the dev shell gives the same bytes, twice
+        run: FIELD_NODE=$PWD/dist/field-node.wasm nix develop -c tests/test-reproducible
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: field-node
+          path: dist/
+          if-no-files-found: error
+
+  tests:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [test-vectors, test-conformance, test-entry, test-interop]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: field-node
+          path: dist
+      - name: ${{ matrix.test }}
+        run: FIELD_NODE=$PWD/dist/field-node.wasm nix develop -c timeout 900 tests/${{ matrix.test }}

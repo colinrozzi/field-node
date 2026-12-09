@@ -1,6 +1,129 @@
 # field-node
 
-The field node, compiled from the start: one entry actor that starts the node, the peer and the gate,
-which any Theater runtime starts with site values only. It implements the field protocol
-(colinrozzi/field, release-0.1: SPEC-node and the test vectors) and interoperates with field's
-nodes. Tickets: field-node is the new implementation; field's release-0.1 is frozen.
+The field node, compiled from the start: one package, `field-node.wasm`, whose entry actor any
+Theater runtime starts with site values only. The entry starts the node's three parts as its
+children:
+
+| part | what it does | source |
+|---|---|---|
+| **node** | the store and its seen chain, behind its door on a loopback address | `src/node/` |
+| **peer** | outbound sync to other nodes, both ways, as a client of both | `src/peer/` |
+| **gate** | the public TLS door with the key challenge, relaying to the node | `src/gate/` |
+
+It implements the field protocol, field release-0.1's `docs/SPEC-node.md` §2-§6 and §8-§10, and
+interoperates with field's nodes (ticket 6abc3a04: the protocol is shared, the code is not). Its
+modules were copied from field release-0.1 at a pinned commit and shaped (`docs/FIELD.md`). field's
+release-0.1 is frozen; this is the new implementation.
+
+## Start it
+
+1. Get the package from a release (or build it: `nix build`, below) and check its sha256:
+
+   ```sh
+   gh release download v0.1.0 -R colinrozzi/field-node
+   sha256sum -c field-node.wasm.sha256
+   ```
+
+2. Write its manifest from the template it was bundled against (`field-node.toml`) and the site
+   values. `field-node-manifest` (in the release, and `bin/` here) fills the template, drops the
+   parts that don't run, and prints the manifest:
+
+   ```sh
+   field-node-manifest --package /var/lib/field-node/field-node.wasm --root / \
+     --dir var/lib/field-node --name server2 --listen 127.0.0.1:7800 \
+     --peer server3=tls:new.colinrozzi.com:new.colinrozzi.com:7443:server2-peer \
+     --gate 0.0.0.0:7443 --gate-key server2-gate \
+     --cert /etc/letsencrypt/live/x/fullchain.pem --tls-key /etc/letsencrypt/live/x/privkey.pem \
+     > field-node.toml
+   ```
+
+3. List who may come in through the gate, one `<name> <public key hex>` per line, in
+   `<dir>/gate/gate-keys` (read-only to the gate; the host installs it).
+
+4. Spawn the manifest from the runtime's root actor (`spawn-actor`, or the host's boot list).
+
+### Site values
+
+| flag (`arg`) | value | part |
+|---|---|---|
+| `--package` (`package`) | where the host put `field-node.wasm`; the children run it too | all |
+| `--root` (`root`) | the filesystem handler's path, the root actor's own (`/` under colinrozzi/root) | all |
+| `--dir` (`dir`) | the node's directory under it, no leading `/`: `node/` the store, `peer/` the cursors, `gate/` gate-keys and the gate's state | all |
+| `--name` (`name`) | the node's name, and the key its seen chain is signed with | node |
+| `--listen` (`listen`) | the node's door, loopback | node |
+| `--peer NAME=ADDR` (`peers`) | each node to follow, both ways: `host:port`, or `tls:<sni>:<host>:<port>:<key>` through its gate, `<key>` the key the peer answers that gate's challenge with (made on first start; its public half in `<dir>/peer/<key>.pub`) | peer |
+| `--ca-cert` (`ca-cert`) | the CA the gates' certificates are checked against; omitted: the web roots | peer |
+| `--gate` (`gate`) | the gate's public address | gate |
+| `--gate-key` (`gate-key`) | the gate's key, which signs only its nonces | gate |
+| `--cert`, `--tls-key` (`cert`, `tls-key`) | the server certificate and key; theater requires a child's to be its spawner's | gate |
+
+The parts run follow from the values: always the node; the peer with any `--peer`; the gate with
+`--gate` (a desktop with no public door gives none). A missing or malformed value stops the entry's
+start file, so a node never runs half-configured.
+
+## Grants
+
+colin's rule: an actor grants only what it holds. So the entry's manifest holds the **union** of its
+children's grants, and uses none of it itself but the runtime (to spawn its three), lifecycle (to
+watch them) and messages from them. Each child's manifest is written by the entry
+(`src/entry.wisp`) and states every handler the package imports, narrowed to its part, because a
+child without a block keeps its spawner's grant:
+
+| | filesystem (read and write) | tcp | keys | other |
+|---|---|---|---|---|
+| **entry** | `<dir>` | listen: the door, the gate; connect: the door, each remote gate; server TLS (the cert), client TLS (verified) | the node's, the gate's, the peer's | runtime: children only; process: `df`; random; lifecycle; messages from its children |
+| **node** | `<dir>/node` | listen: its door's address | its own | runtime: children only (its door and forwarders); process: `df` (before keeping a blob); random (its door's token) |
+| **door**, **forwarders** (the node's children) | none | listen: the door's address | none | no runtime, no process |
+| **peer** | `<dir>/peer` | connect: the door and each remote gate; client TLS, certificates verified | the keys in its `tls:` addresses | no runtime, no process, no listen |
+| **gate** | read `<dir>/gate`, write only `<dir>/gate/gate` | listen: its public address with TLS; connect: the door | its own | no runtime, no process |
+
+So the gate can't write the store, the peer reaches the node only as a client, and only the node
+holds the key its seen chain is signed with. `tests/test-entry` checks each child's manifest as
+theater holds it.
+
+**Failure isolation.** Each part is its own actor, with its own step budget. Each child links to the
+entry (lifecycle `monitor = true`), so it stops when the entry stops; the entry monitors each child
+and starts one that ends again, after a delay that doubles from 2 s to 5 minutes while it keeps
+ending within a minute of its start. A stuck peer doesn't stop the node; a node that ends is back
+in seconds, its peer and gate untouched.
+
+## Build
+
+Reproducibly, with the wisp release `WISP` names (its bundler's `--compile`; the node's store is
+compiled) and field's nixpkgs (the binaryen the bundler composes with):
+
+```sh
+nix build                          # result/field-node.wasm and its sha256
+nix build --rebuild                # build again and compare: any byte that differs fails
+nix develop -c bin/build out/      # the same bytes, outside the store
+```
+
+## Test
+
+Each test runs its own throwaway daemon (never the one on :7777), in the dev shell:
+
+```sh
+nix develop -c tests/test-vectors        # field's vectors (pinned, tests/field.env) on this repo's modules
+nix develop -c tests/test-conformance    # SPEC-node 13 on the package, through its door
+nix develop -c tests/test-entry          # the entry, its children, their grants, two nodes syncing through their gates
+nix develop -c tests/test-interop        # beside field's frozen node (its release packages): both ways, each gate
+nix develop -c tests/test-reproducible   # two builds, the same bytes
+```
+
+`FIELD_NODE=<wasm>` runs a test on a package built elsewhere (CI: the flake's). CI
+(`.github/workflows/ci.yml`) runs them all on every pull request.
+
+## Layout
+
+```
+src/entry.wisp       the entry actor: site values, the children's manifests, restarts
+src/node/            the node: start.wisp, server (requests), store (compiled), door, subscribe,
+                     forwarder, eventmodel, idmodel
+src/peer/            the peer: start.wisp (any number of remotes), peer.wisp
+src/gate/            the gate: start.wisp, gate.wisp
+src/common/          paths.wisp (each part's directory)
+package/             field-node.toml, the manifest template the package is bundled against
+bin/                 build, field-node-manifest
+tests/               the tests, field.env (field's pinned commit and release)
+docs/                FIELD.md (from field, and what changed), HOST.md (starting it on server2)
+```

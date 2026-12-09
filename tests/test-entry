@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# tests/test-entry — the entry actor and its three children, from field-node.wasm built from this
+# checkout (bin/build), on a scratch daemon: two nodes, a and b, each node,peer,gate, each one's peer
+# following the other through the other's gate.
+#   - each entry starts its node, peer and gate, as children with their own manifests
+#   - an event admitted at a reaches b, and one admitted at b reaches a (the gates, both ways)
+#   - the gate: a listed key gets ok then the node's head; an unlisted key, a bad signature and an
+#     overlong auth line are closed with no reply (SPEC-node 13.14)
+#   - a child that ends is started again by its entry
+#   - stopping an entry stops its children: its door's and gate's addresses are free
+#   - parts: an entry with node only starts no peer and no gate
+#   tests/test-entry   (THEATER_REPL; FIELD_NODE=<wasm> tests a package built elsewhere)
+set -u
+. "$(dirname "$0")/lib.sh"
+NA=$(free); NB=$(free); GA=$(free); GB=$(free)
+# each peer's gate key, made before the gates' gate-keys name it
+mkdir -p "$T/root/a/gate" "$T/root/b/gate"
+printf 'bpeer %s\n' "$(pub bpeer)" > "$T/root/a/gate/gate-keys"
+printf 'apeer %s\nlisted %s\n' "$(pub apeer)" "$(pub listed)" > "$T/root/b/gate/gate-keys"
+A=$(spawn a --dir a --name a --listen 127.0.0.1:$NA --peer b=tls:localhost:127.0.0.1:$GB:apeer --ca-cert "$T/tls/ca.pem" \
+  --gate 127.0.0.1:$GA --gate-key agate --cert "$CERT" --tls-key "$TLSKEY")
+B=$(spawn b --dir b --name b --listen 127.0.0.1:$NB --peer a=tls:localhost:127.0.0.1:$GA:bpeer --ca-cert "$T/tls/ca.pem" \
+  --gate 127.0.0.1:$GB --gate-key bgate --cert "$CERT" --tls-key "$TLSKEY")
+check "the entry actors spawn" test -n "$A" -a -n "$B"
+both() { waitport "$1" && waitport "$2"; }
+check "a's door and gate listen" both $NA $GA
+check "b's door and gate listen" both $NB $GB
+kids() { ev '(list-actors)' | grep -o "\"[0-9a-f-]\{36\}\" \"field-node-$1\"" | cut -d'"' -f2; }
+check "each entry started a node, a peer and a gate" test "$(kids node | wc -l)" = 2 -a "$(kids peer | wc -l)" = 2 -a "$(kids gate | wc -l)" = 2
+
+CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" "$NA" "$NB" "$GB" "$T/tls/ca.pem" <<'PY' || fails=$((fails + 1))
+import os, socket, ssl, sys, time
+exec(open(os.environ["CLIENT"]).read())
+NA, NB, GB, CA = sys.argv[4:8]
+bad = []
+def check(name, cond, info=""):
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  ({info})"))
+    if not cond: bad.append(name)
+def has(port, eid):
+    r = req(port, f"get {eid}\n".encode()); return r.startswith(b"ok ")
+def until(f, secs=30):
+    end = time.time() + secs
+    while time.time() < end:
+        if f(): return True
+        time.sleep(0.5)
+    return False
+e1 = event("w", "x/a", "from a")
+r = admit(NA, e1)
+check("an admit at a is stored", r == b"ok 64\n" + e1[0].encode(), r)
+check("and reaches b through b's gate (a's peer, a-push)", until(lambda: has(NB, e1[0])))
+e2 = event("w", "x/b", "from b", parents=[e1[0]])
+r = admit(NB, e2)
+check("an admit at b is stored", r.startswith(b"ok 64"), r)
+check("and reaches a through a's gate (b's peer; and a's peer pulling b)", until(lambda: has(NA, e2[0])))
+e3 = event("w", "private/x", "stays")
+admit(NA, e3)
+time.sleep(3)
+check("a private/ event stays on its node", not has(NB, e3[0]))
+
+# the gate handshake, as a client (SPEC-node 10.1)
+ctx = ssl.create_default_context(cafile=CA)
+def gate(name, key, line=None):
+    s = socket.create_connection(("127.0.0.1", int(GB)), timeout=10)
+    t = ctx.wrap_socket(s, server_hostname="localhost")
+    t.sendall(b"hello\n")
+    ch = b""
+    while not ch.endswith(b"\n"):
+        d = t.recv(200)
+        if not d: return t, b"closed before the challenge"
+        ch += d
+    nonce = ch.split()[1].decode()
+    if line is None: line = f"auth {name} {sign(key, 'field-gate ' + nonce)}\n".encode()
+    t.sendall(line)
+    try: return t, t.recv(200)
+    except Exception as e: return t, str(e).encode()
+t, r = gate("listed", "listed")
+check("a listed key gets ok", r == b"ok\n", r)
+t.sendall(b"head\n")
+check("then the node's head", recv_reply(t).startswith(b"ok 64\n"))
+t, r = gate("stranger", "stranger")
+check("an unlisted key is closed with no reply", r == b"", r)
+t, r = gate("listed", "stranger")
+check("a bad signature is closed with no reply", r == b"", r)
+t, r = gate("", "", b"x" * 401)
+check("an auth line of 401 bytes with no LF is closed with no reply", r == b"", r)
+sys.exit(1 if bad else 0)
+PY
+
+# a child that ends is started again by its entry
+OLD=$(kids peer | sort); ev "(kill-actor \"$(kids peer | head -1)\")" >/dev/null
+again() { for i in $(seq 1 40); do [ "$(kids peer | wc -l)" = 2 ] && [ "$(kids peer | sort)" != "$OLD" ] && return 0; sleep 0.25; done; return 1; }
+check "a peer that ends is started again" again
+grep -q "field-node: started the peer" "$T/daemon.log" || fail "the entry logs the peer's start"
+
+# stopping an entry stops its children, and frees its addresses
+ev "(stop-actor \"$A\")" >/dev/null
+check "a stopped: its door's address is free" waitfree $NA
+check "and its gate's" waitfree $GA
+check "b runs on" listening $NB
+
+# parts: a node with no peer and no gate
+NC=$(free)
+C=$(spawn c --dir c --name c --listen 127.0.0.1:$NC)
+check "a node-only entry starts its node" waitport $NC
+sleep 1
+LEFT=$(ev "(list-actors)" | grep -o '"field-node-[a-z]*"' | sort | uniq -c | tr -s ' ' | tr '\n' ';')
+check "and no peer or gate: only b's are left ($LEFT)" test "$LEFT" = ' 1 "field-node-gate"; 2 "field-node-node"; 1 "field-node-peer";'
+
+finish

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# bin/build OUT — bundle field-node.wasm into OUT/ from src/, against package/field-node.toml, with the
+# node's store compiled (eventmodel and idmodel inside it; paths shared). THEATER_REPL names the
+# bundler (default theater-repl on PATH; CI and the flake pin the release in WISP). The bytes depend
+# only on the bundler and the sources: two builds give the same package (tests/test-reproducible).
+set -eu
+H=$(cd "$(dirname "$0")/.." && pwd); TR=${THEATER_REPL:-theater-repl}
+OUT=$(mkdir -p "$1" && cd "$1" && pwd)
+# the store's package may import only the host interfaces it calls
+STORE=node/store.wisp=theater:simple/filesystem,theater:simple/keys,theater:simple/message-server-host,theater:simple/timer
+cd "$H/src"
+"$TR" bundle --manifest "$H/package/field-node.toml" --compile "$STORE" "$OUT/field-node" . \
+  entry.wisp common/*.wisp node/*.wisp peer/*.wisp gate/*.wisp >/dev/null
+rm -f "$OUT/field-node.wisp"
+echo "$OUT/field-node.wasm"

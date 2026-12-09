@@ -74,7 +74,9 @@
   (define PER (hash-map))       ; host -> its clients now
   (define TOTAL (vector 0))
   (define count-of (lambda (h) (match (map-get PER h) ((some n) n) ((none) 0))))
-  ; "1.2.3.4:5678" or "[::1]:5678" -> what is before the last ":"
+  ; "1.2.3.4:5678" or "[::1]:5678" -> what is before the last ":". The gates listen on IPv4 today;
+  ; one listening on IPv6 should count per /64, not per address, since one host holds a whole /64
+  ; and MAX-PER-SOURCE would then cap nothing (lux)
   (define host-of (lambda (a i)
     (if (< i 0) a (if (= (string-ref a i) 58) (substring a 0 i) (host-of a (- i 1))))))
   ; a counted client gone: its slot back (once; node-side connections were never counted)

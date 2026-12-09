@@ -80,7 +80,9 @@ child without a block keeps its spawner's grant:
 **The gate's caps** (ticket 0342): at most 256 clients at once, and 8 from one source host; a
 client over either is closed at once, before TLS (`src/gate/gate.wisp`, `tests/test-gate-caps`). A
 joined client holds two descriptors (it and its node connection), so a flood stays under the
-process's 1024 and can't stop the node's own listener.
+process's 1024 and can't stop the node's own listener. The cost, by design: a flood that fills the
+global cap also keeps real peers out while it lasts; the node and the daemon stay up, and the
+peers get in again on their next retry.
 
 So the gate can't write the store, the peer reaches the node only as a client, and only the node
 holds the key its seen chain is signed with. `tests/test-entry` checks each child's manifest as

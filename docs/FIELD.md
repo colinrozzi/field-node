@@ -18,7 +18,7 @@ decision (a)); the tests fetch them at that commit.
 | `src/node/start.wisp` | `node.wisp` | links to the entry and tells it once it serves |
 | `src/peer/peer.wisp` | `peer.wisp` | the require paths only |
 | `src/peer/start.wisp` | `peer-package.wisp` | any number of remotes (field's: one), each both ways (`<name>`, `<name>-push`); links to the entry |
-| `src/gate/gate.wisp` | `gate.wisp` | the require paths only |
+| `src/gate/gate.wisp` | `gate.wisp` | the require paths; caps on clients per source and in all (0342) |
 | `src/gate/start.wisp` | `gate-package.wisp` | links to the entry |
 | `src/entry.wisp` | (new) | the entry actor |
 
@@ -53,6 +53,14 @@ Requires of `common/paths.wisp` are from the package root: the bundler's `--comp
    fetches pending blobs only from its tick, so the blob lags its event by up to 60 s. field-node's
    peer starts that direction's 3 s blob tick as soon as its list isn't empty (`src/peer/start.wisp`
    `dispatch`). `tests/test-interop` allows field's peer its minute.
+
+6. **Connection caps (0342).** field's gate accepts any number of clients, each holding a slot
+   until its TLS deadline (10 s), so a flood fills the descriptors the node shares. field-node's
+   gate counts clients per source host (`(tcp-peer cid)`, wisp v0.1.88) and in all, and closes
+   one over either cap at once. Theater's tcp `max_connections` doesn't do it: it limits
+   `connect`, not accepts (theater-handler-tcp lib.rs:794, 1715), so the door's
+   `max_connections = 128` (server.wisp, `DOOR-CONNS`) caps nothing on its listener either.
+   Theater calls `on-connection` from a task per accepted connection, so in no set order.
 
 ## Not yet
 

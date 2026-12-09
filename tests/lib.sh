@@ -55,15 +55,16 @@ spawn() {
 # the field's client side (python): sign by key name through the boot session, then admit / get /
 # pull / head on a node's door, and the gate handshake
 cat > "$T/client.py" <<'PY'
-import hashlib, socket, subprocess, sys, time
+import hashlib, os, socket, subprocess, sys, time
 TR, PORT, BOOT = sys.argv[1:4]
 def ev(f):
     return subprocess.run([TR, "-p", PORT, "eval", BOOT, f], capture_output=True, text=True).stdout.strip().strip('"')
 def pub(k): return ev(f'(match (key-public "{k}") ((ok p) p) ((err e) (match (key-new "{k}") ((ok p) p) ((err x) ""))))')
 def sign(k, data): return ev(f'(match (sign "{k}" "{data}") ((ok v) v) ((err e) e))')
-def event(key, scope, body, kind="x.note", parents=()):
+def event(key, scope, body, kind="x.note", parents=(), links=()):
     ps = "".join(f"parent {p}\n" for p in sorted(set(parents)))
-    text = f"field 1\nauthor {pub(key)}\nscope {scope}\nkind {kind}\ntime {int(time.time()*1000)}\n{ps}body {len(body.encode())}\n{body}"
+    ls = "".join(f"link {l}\n" for l in sorted(set(links)))
+    text = f"field 1\nauthor {pub(key)}\nscope {scope}\nkind {kind}\ntime {int(time.time()*1000)}\n{ps}{ls}body {len(body.encode())}\n{body}"
     eid = hashlib.sha256(text.encode()).hexdigest()
     return eid, sign(key, eid), text
 def recv_reply(s):
@@ -82,6 +83,12 @@ def recv_reply(s):
 def req(port, data, timeout=10):
     s = socket.create_connection(("127.0.0.1", int(port)), timeout=timeout)
     s.sendall(data); r = recv_reply(s); s.close(); return r
+def blob(port, data, typ="text/plain"):
+    h = hashlib.sha256(data).hexdigest()
+    r = req(port, f"put-blob {h} {len(data)}\n".encode() + data)
+    return h, f"blob {h} {len(data)} {typ}", r
+def has_blob(port, h): return req(port, f"has-blob {h}\n".encode()) == b"ok 1\n1"
+def stored(store, eid): return os.path.exists(f"{store}/events/{eid[:2]}/{eid[2:]}")
 def admit(port, ev3):
     eid, sig, text = ev3
     return req(port, f"admit {sig} {len(text.encode())}\n".encode() + text.encode())

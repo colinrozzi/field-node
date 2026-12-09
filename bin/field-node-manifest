@@ -27,6 +27,7 @@ PARTS=node; [ ${#PEERS[@]} -gt 0 ] && PARTS=$PARTS,peer; [ -n "$GATE" ] && PARTS
 # each peer's connect address and gate key (SPEC-node 9.1)
 REMOTES=(); PKEYS=()
 for p in "${PEERS[@]}"; do
+  case ${p%%=*} in *-push) echo "field-node-manifest: a peer name may not end in -push: ${p%%=*}" >&2; exit 2 ;; esac
   a=${p#*=}
   if [ "${a#tls:}" != "$a" ]; then
     IFS=: read -r _ _ host port key <<<"$a"

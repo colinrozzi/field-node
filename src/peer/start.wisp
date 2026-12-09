@@ -28,6 +28,8 @@
 (define each (lambda (f xs) (if (null? xs) 0 (begin (f (car xs)) (each f (cdr xs))))))
 (define has-prefix (lambda (s p)
   (and (<= (string-len p) (string-len s)) (string=? (substring s 0 (string-len p)) p))))
+(define ends-with? (lambda (s x)
+  (and (<= (string-len x) (string-len s)) (string=? (substring s (- (string-len s) (string-len x)) (string-len s)) x))))
 (define after-colon (lambda (s i)
   (if (< i 0) s (if (= (string-ref s i) 58) (substring s (+ i 1) (string-len s)) (after-colon s (- i 1))))))
 
@@ -40,8 +42,10 @@
   (let (eq (string-index item (string-ref "=" 0) 0))
     (if (< eq 1) (error (string-append "arg peers: not name=addr: " item))
       (let (name (substring item 0 eq))
-        (if (name-ok? name 0) (list name (substring item (+ eq 1) (string-len item)))
-          (error (string-append "arg peers: not a peer name: " name))))))))
+        (if (not (name-ok? name 0)) (error (string-append "arg peers: not a peer name: " name))
+          ; <name>-push is the push direction's: a remote named so would share its files (ilse)
+          (if (ends-with? name "-push") (error (string-append "arg peers: a name may not end in -push: " name))
+            (list name (substring item (+ eq 1) (string-len item))))))))))
 (define REMOTES (map parse-remote (split-on (start-arg "peers") (string-ref "," 0) 0 (list))))
 (if (null? REMOTES) (error "arg peers: no peers") 0)
 
@@ -80,13 +84,20 @@
       (begin (if (= (peer-blobs-fast? name) 1) (set-interval (string-append "blobs " name) 3000)
                (clear-interval (string-append "blobs " name)))
              (say name r))))))
-; an event on a connection: the direction whose connection it is takes it ("other": not its own)
+; an event on a connection: the direction whose connection it is takes it ("other": not its own).
+; An event that came on the stream leaves its blobs pending (peer.wisp fol-admit), and only a tick
+; fetches them, so a direction with any pending starts its blob tick now, not at the next minute
+; (field's peer-package waits for that minute: the blob lags its event by up to 60 s)
+(define pending? (lambda (name)
+  (match (fs-read-text (fpath (string-append "peers/" name ".blobs"))) ((ok t) (< 0 (string-len t))) ((err e) false))))
 (define dispatch (lambda (f ds e)
   (if (null? ds) "other"
     (let (name (list-get (car ds) 0))
       (let (r (f name e))
         (if (string=? r "other") (dispatch f (cdr ds) e)
-          (if (stopped? r) (say name (string-append "stream stopped: " r)) r)))))))
+          (begin
+            (if (pending? name) (set-interval (string-append "blobs " name) 3000) 0)
+            (if (stopped? r) (say name (string-append "stream stopped: " r)) r))))))))
 (define on-data (lambda (e) (dispatch peer-follow-data DIRS e)))
 (define on-close (lambda (e) (dispatch peer-follow-closed DIRS e)))
 (define find-dir (lambda (name ds)
@@ -94,13 +105,17 @@
 (define on-tick (lambda (t)
   (if (has-prefix t "blobs ")
     (let (d (find-dir (substring t 6 (string-len t)) DIRS)) (if (null? d) "other" (follow d)))
-    (begin
-      ; the first tick comes soon, for a node that wasn't listening yet when the peer started
-      (if (string=? t "first") (clear-interval "first") 0)
-      (each follow DIRS)
-      "ticked"))))
+    ; "soon" ticks every 3 s until every direction follows (a node or a gate that wasn't listening
+    ; yet when the peer started, as when the entry starts the parts together), then only "follow"
+    (let (rs (map follow DIRS))
+      (begin
+        (if (and (string=? t "soon") (all-following? rs)) (clear-interval "soon") 0)
+        "ticked")))))
+(define all-following? (lambda (rs)
+  (if (null? rs) true
+    (if (or (has-prefix (car rs) "following") (has-prefix (car rs) "subscribed")) (all-following? (cdr rs)) false))))
 ; a receive that hears nothing for 20 s gives up, so a half-open connection can't hold the peer
 (tcp-set-read-timeout 20000)
 (each (lambda (d) (say (list-get d 0) (peer-follow (list-get d 0) (list-get d 1) (list-get d 2) (list)))) DIRS)
-(set-interval "first" 3000)
+(set-interval "soon" 3000)
 (set-interval "follow" 60000)

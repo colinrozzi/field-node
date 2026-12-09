@@ -47,13 +47,21 @@ Requires of `common/paths.wisp` are from the package root: the bundler's `--comp
    filesystem". field-node's state a file policy that allows no path, and the runtime disallowed;
    `tests/test-entry` checks the door's manifest.
 
+5. **A streamed event's blob waits for the minute tick.** An event that arrives on a peer's follow
+   stream leaves the blobs it links pending (peer.wisp `fol-admit`), and field's peer-package
+   fetches pending blobs only from its tick, so the blob lags its event by up to 60 s. field-node's
+   peer starts that direction's 3 s blob tick as soon as its list isn't empty (`src/peer/start.wisp`
+   `dispatch`). `tests/test-interop` allows field's peer its minute.
+
 ## Not yet
 
 - **6abc3a04's node-level vectors** (`tests/vectors/node`) aren't in release-0.1 yet. Until they
   are, `tests/test-conformance` is the node's spec test (SPEC-node 13, run on the package through
   its door). When they land, bump `FIELD_COMMIT` and run them in `tests/test-vectors`.
-- **0325's gate challenge over the certificate's sha256** isn't in release-0.1 yet. The gate and the
-  peer here do today's SPEC-node 10; they follow when the spec changes.
+- **The gate's challenge.** The gate and the peer here do SPEC-node 10 as it is (`field-gate
+  <nonce>`). 0325 changed root's and host's challenge (over the presented certificate's sha256),
+  not the field gate's; 6abc3a04 says otherwise, and ilse is asking whether a gate change is
+  planned. If the spec changes, both implementations follow.
 - The chat, doc, group, mail and text vectors check field's readers of those models, which a node
   doesn't run; `tests/test-vectors` runs the ones the node's own modules answer to: the event
   parser's corpus and the id vectors (the `id` rule).

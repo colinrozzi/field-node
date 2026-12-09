@@ -168,8 +168,7 @@ except socket.timeout: n2 = b""
 check("11. nothing after a repeat admit", n2 == b"", n2)
 
 # 8.8-8.10 blobs
-# text bytes: a blob that isn't UTF-8 traps the compiled node (a wisp compiler bug, ilse 12-09;
-# field's node too), so that case is at the end, as a known failure
+# text bytes here; bytes that aren't UTF-8 at the end
 data = ("blob " * 600).encode(); h = hashlib.sha256(data).hexdigest()
 check("8.9 has-blob of one it lacks: 0", req(N, f"has-blob {h}\n".encode()) == b"ok 1\n0")
 r = req(N, f"put-blob {h} {len(data)}\n".encode() + data)
@@ -197,19 +196,18 @@ end = time.time() + 30
 while time.time() < end and not recorded(): time.sleep(0.5)
 check("12. started again, the node records the unseen event", recorded())
 check("12. and its marker is gone", not os.path.exists(f"{STORE}/unseen/{re_[0]}"))
-# KNOWN (0334, wisp's compiler): a put-blob of bytes that aren't UTF-8 traps the compiled node's
-# bytes->string. Not counted as a failure until wisp is fixed; what is checked is that the entry
-# starts the node again, so the node is back
+# a blob of bytes that aren't UTF-8 (0334: it trapped the compiled store before wisp v0.1.88, #203)
 data = bytes(range(256)) * 4; h = hashlib.sha256(data).hexdigest()
 try: r = req(N, f"put-blob {h} {len(data)}\n".encode() + data)
 except Exception as e: r = str(e).encode()
-print(("ok   " if r == b"ok 64\n" + h.encode() else "KNOWN ") + f"8.10 a blob of bytes that aren't UTF-8 ({r[:40]!r})")
+check("8.10 a blob of bytes that aren't UTF-8 is kept, answered with its name", r == b"ok 64\n" + h.encode(), r[:60])
 def up():
     try: return req(N, b"head\n", timeout=2).startswith(b"ok ")
     except Exception: return False
 end = time.time() + 30
 while time.time() < end and not up(): time.sleep(0.5)
-check("after it, the node is back (its entry started it again)", up())
+check("8.8 and read back byte for byte", up() and req(N, f"blob {h}\n".encode()) == f"ok {len(data)}\n".encode() + data)
+check("8.9 and has-blob is 1", up() and req(N, f"has-blob {h}\n".encode()) == b"ok 1\n1")
 sys.exit(1 if bad else 0)
 PY
 finish

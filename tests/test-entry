@@ -28,7 +28,7 @@ kids() { ev '(list-actors)' | grep -o "\"[0-9a-f-]\{36\}\" \"field-node-$1\"" | 
 check "each entry started a node, a peer and a gate" test "$(kids node | wc -l)" = 2 -a "$(kids peer | wc -l)" = 2 -a "$(kids gate | wc -l)" = 2
 
 CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" "$NA" "$NB" "$GB" "$T/tls/ca.pem" <<'PY' || fails=$((fails + 1))
-import os, socket, ssl, sys, time
+import hashlib, os, socket, ssl, sys, time
 exec(open(os.environ["CLIENT"]).read())
 NA, NB, GB, CA = sys.argv[4:8]
 bad = []
@@ -51,6 +51,14 @@ e2 = event("w", "x/b", "from b", parents=[e1[0]])
 r = admit(NB, e2)
 check("an admit at b is stored", r.startswith(b"ok 64"), r)
 check("and reaches a through a's gate (b's peer; and a's peer pulling b)", until(lambda: has(NA, e2[0])))
+# a blob of bytes that aren't UTF-8, linked from an event, both ways through the gates (0334: it
+# trapped the compiled store before wisp v0.1.88)
+for src, dst, way in ((NA, NB, "a to b"), (NB, NA, "b to a")):
+    data = bytes(range(256)) * 4 + way.encode(); h = hashlib.sha256(data).hexdigest()
+    r = req(src, f"put-blob {h} {len(data)}\n".encode() + data)
+    eb = event("w", "x/bin", way, links=[f"blob {h} {len(data)} application/octet-stream"]); admit(src, eb)
+    check(f"a blob that isn't UTF-8 crosses {way}, byte for byte",
+          r == b"ok 64\n" + h.encode() and until(lambda: req(dst, f"blob {h}\n".encode()) == f"ok {len(data)}\n".encode() + data), r[:40])
 e3 = event("w", "private/x", "stays")
 admit(NA, e3)
 time.sleep(3)

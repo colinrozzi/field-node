@@ -5,12 +5,11 @@ Host's change is a later ticket; this says what it would be, against colinrozzi/
 interpreted), `field-peer` (v0.1.30) and `field-gate` (v0.1.32), each with its own manifest in
 `hosts/server2/manifests/` and its own state in `/var/lib/host/<service>`.
 
-**Not yet.** field-node's store is compiled, and compiled Wisp traps on a string that isn't UTF-8,
-so a binary blob kills the node (0334; beck is fixing it in wisp). Host moved server2 back to the
-interpreted v0.1.31 for that reason (host a9f33d8). field-node's entry starts a node that ends
-again, so it recovers in seconds, but a peer copying the same blob would end it again. Move server2
-once a field-node release is built with the fixed wisp (`tests/test-conformance` prints `ok`, not
-`KNOWN`, for "a blob of bytes that aren't UTF-8").
+**The blob trap.** Compiled Wisp before v0.1.88 trapped on a string that isn't UTF-8, so a binary
+blob killed a compiled node (0334); host moved server2 back to the interpreted v0.1.31 for it (host
+a9f33d8). field-node is built on wisp v0.1.88 (#203), which carries such a string as bytes;
+`tests/test-conformance` and `tests/test-entry` keep, read back and copy one. Before anything
+public, lux also wants the gate's relay per client pair (ilse's design), here as in field.
 
 ## What changes
 

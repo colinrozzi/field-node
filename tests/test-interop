@@ -126,8 +126,9 @@ mo = event("w", "x/after-private2", "at ours"); admit(NO2, mo)
 check("2. the events after them cross", until(lambda: has(NO2, mf[0]) and has(NF, mo[0])))
 check("2. a private/ event crosses neither way", stored(SF, pf[0]) and stored(SO2, po[0])
       and not stored(SO2, pf[0]) and not stored(SF, po[0]))
-# KNOWN (0334): a blob that isn't UTF-8 traps the compiled stores (wisp); add it here, both ways,
-# once the wisp pin has the fix (ilse)
+# a blob of bytes that aren't UTF-8 waits for a FIELD_RELEASE built with wisp v0.1.88 (#203):
+# field v0.1.36's node is compiled on v0.1.84 and traps on one (0334). Between field-node's own
+# nodes it crosses both ways in tests/test-entry
 sys.exit(1 if bad else 0)
 PY
 grep -q "field-peer: o2: " "$T/daemon.log" && grep "field-peer: o2" "$T/daemon.log" | tail -2

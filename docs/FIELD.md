@@ -38,8 +38,9 @@ Requires of `common/paths.wisp` are from the package root: the bundler's `--comp
    the compiled store's caller (`bytes->string` in field-request, then a string across the
    compiled boundary), and the node is gone: field v0.1.34-0.1.36's `field-node.wasm` and this
    one. Interpreted Wisp keeps such a string as raw bytes, so field v0.1.31 is fine (ilse). beck
-   is fixing it in wisp (12-09); host moved server2 back to v0.1.31 meanwhile. Here the entry
-   starts the node again; `tests/test-conformance` lists it as KNOWN until the wisp pin has the fix.
+   fixed it in wisp v0.1.88 (#203), which field-node is built on; host moved server2 back to
+   v0.1.31 meanwhile. `tests/test-conformance` and `tests/test-entry` check such a blob is kept,
+   read back and copied; with field's node it waits for a field release built on v0.1.88.
 4. **The door and forwarders held the node's filesystem.** field's package-mode door and forwarder
    manifests have no filesystem block, and a child without a block keeps its spawner's grant
    (wisp v0.1.87, tested: a child whose manifest names only a timer wrote its parent's directory),

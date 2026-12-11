@@ -90,14 +90,18 @@ answers filtered (`src/node/server.wisp`, read-answer):
   blob only other events link, `no such blob`, as for a missing one; `has-blob` says `0`.
 - The head and the cursors are seen-event ids, as on the node's door: they say when the store
   grew, not what it holds. A `pull` from an id that isn't a seen event answers `unknown cursor`, for
-  an event id as for a missing one.
+  an event id as for a missing one. So a public door's `head` and `watch` show when the store
+  grows from any event, private ones included: their timing, never their ids, scopes or text. This
+  is accepted (lux, 0348); one seen chain per served scope would hide it (DESIGN.md).
 - Anything else (`admit`, `put-blob`, `sub`, `scope`, ...) is answered `read only` and the
   connection closed, so a write's body is never read as requests.
 
 Bounds, as the gate's: at most 32 connections each (Theater's `max_connections`, and the door
 closes a 33rd at once) and 8 watchers; a request begun must arrive whole within 10 s, and a
 connection that isn't watching is closed after 300 s without a request; every send has the door's
-10 s write deadline. Each door is the node's child, as its own door is, from an inline manifest:
+10 s write deadline. Each door is the node's child, as its own door is, from an inline manifest
+(taking messages from the node alone, `senders = ["spawner"]`, so no other actor can make it
+repeat a fake head to its watchers; the forwarders' too):
 its listen address only, no connect, no filesystem, no runtime, no process, no key.
 
 ## Grants

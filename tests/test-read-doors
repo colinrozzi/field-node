@@ -14,7 +14,8 @@
 #   - watch answers the head, as on the node's door
 #   - the entry refuses a read door off loopback, or on the door's own address
 #   - the read doors' manifests, as theater holds them: their own listen only, at most 32
-#     connections, no connect, no filesystem, no runtime, no process, no key; the node's listens
+#     connections, no connect, no filesystem, no runtime, no process, no key, messages from the node
+#     alone (and another actor's is refused); the node's listens
 #   tests/test-read-doors   (THEATER_REPL; FIELD_NODE=<wasm> tests a package built elsewhere)
 set -u
 . "$(dirname "$0")/lib.sh"
@@ -196,8 +197,15 @@ for k, port in (("field-door-public", PUB), ("field-door-reader", RD)):
     check(f"{k}: no path, no runtime, no process, no key",
           pol(m, "file_system")["config"]["allowed_paths"] == [] and pol(m, "runtime")["type"] == "disallow"
           and h(m, "process")[0]["max_processes"] == 0 and h(m, "keys")[0]["keys"] == [], m)
+    check(f"{k}: messages from its spawner (the node) alone", h(m, "message-server")[0].get("senders") == ["spawner"], h(m, "message-server"))
 check("the node listens on its three doors", sorted(h(ms["field-node-node"], "tcp")[0]["allowed_listen"]) ==
       sorted(f"127.0.0.1:{p}" for p in (N, PUB, RD)), h(ms["field-node-node"], "tcp"))
 sys.exit(1 if bad else 0)
 PY
+# and so another actor (the test's own session) can't tell a door a fake head to repeat to its watchers
+for k in field-door-public field-door-reader; do
+  id=$(ids_of $k | head -1)
+  r=$(ev "(msg-send \"$id\" \"seen 00\")")
+  check "$k: a message from another actor is refused" sh -c "printf '%s' \"\$1\" | grep -q '(err '" _ "$r"
+done
 finish

@@ -463,7 +463,9 @@
         "\\narg node " (self) "\\narg addr " addr "\\narg mode " mode "\"\n"
       "[[handler]]\ntype = \"tcp\"\nallowed_connect = []\nallowed_listen = [\"" addr "\"]\nmax_connections = "
         (num->str (if (string=? mode "full") DOOR-CONNS READ-CONNS)) "\n"
-      "[[handler]]\ntype = \"message-server\"\n"
+      ; messages from its spawner, the node, alone: a door repeats "seen <id>" to its watchers, so no
+      ; other actor may send one (lux, 0348; field #120's senders)
+      "[[handler]]\ntype = \"message-server\"\nsenders = [\"spawner\"]\n"
       "[[handler]]\ntype = \"timer\"\n"
       "[[handler]]\ntype = \"lifecycle\"\n"
       "[[handler]]\ntype = \"keys\"\nkeys = []\n"

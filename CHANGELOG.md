@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.0 (unreleased)
+## v0.2.0 (2026-12-11)
 
 Two read-only doors beside the node's own (host ticket 0348, lux's conditions): `arg public` serves
 only the scopes under the prefixes in `<dir>/node/public-scopes` (the host's file, read at start;

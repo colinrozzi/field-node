@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.2.1 (2026-12-11)
+
+Rebuilt with wisp v0.1.90 (WISP, flake.nix), whose bundler composes with packr 0.25.3 (wisp #205,
+ticket 0347). The bridges composed into the package now carry pack #142/#143 (0339): a refused
+host or link call writes an empty result and touches nothing else, and result slots are zeroed
+before every bridged call. Nothing reaches the refused path today (wisp #203 keeps compiled strings
+from being refused), so this is a rebuild for safety, not a fix of a seen failure. v0.1.90 also has
+wisp #204 (0341): an evaluation that fails closes the connections it opened and left open.
+
+No change to src/ or the args. The manifest template's `version` is 0.2.1 (it doesn't change the
+package's bytes), so a host replaces field-node.wasm, its sha256 and that version. field-node.wasm is
+`5030519d79c58188bddc84ddbb32296f0a2a89bf14214cd475535654206959dc`.
+
 ## v0.2.0 (2026-12-11)
 
 Two read-only doors beside the node's own (host ticket 0348, lux's conditions): `arg public` serves

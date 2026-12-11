@@ -17,6 +17,9 @@
 #   @PARTS@     which parts run: node,peer,gate (a desktop with no public door: node,peer)
 #   @NAME@      the node's name, and the key its seen chain is signed with
 #   @LISTEN@    the node's door, loopback
+#   @PUBLIC@    the node's read-only door for the scopes in @DIR@/node/public-scopes, or - (0.2.0)
+#   @READER@    the node's read-only door for every scope but private/, or - (0.2.0)
+#   @READ_DOORS@ those two addresses again in allowed_listen, the - ones left out
 #   @PEERS@     name=addr,... (peer): addr host:port or tls:<sni>:<host>:<port>:<key>
 #   @REMOTES@   each peer's host:port (peer): several as a", "b inside the one quoted string
 #   @PEER_KEYS@ the <key> of each tls: peer, the same way (peer)
@@ -31,9 +34,9 @@
 # server_tls. Without the peer: drop arg peers, the remotes from allowed_connect, the peer keys from
 # keys, arg ca-cert, and client_tls. Each grant the entry doesn't hold is one no child of it can be given.
 name = "field-node"
-version = "0.1.0"
+version = "0.2.0"
 package = "@PACKAGE@"
-initial_state = "start entry.wisp\narg root @STATE@\narg dir @DIR@\narg package @PACKAGE@\narg parts @PARTS@\narg name @NAME@\narg listen @LISTEN@\narg peers @PEERS@\narg ca-cert @CA_CERT@\narg gate @GATE@\narg gate-key @GATE_KEY@\narg cert @CERT@\narg tls-key @TLSKEY@"
+initial_state = "start entry.wisp\narg root @STATE@\narg dir @DIR@\narg package @PACKAGE@\narg parts @PARTS@\narg name @NAME@\narg listen @LISTEN@\narg public @PUBLIC@\narg reader @READER@\narg peers @PEERS@\narg ca-cert @CA_CERT@\narg gate @GATE@\narg gate-key @GATE_KEY@\narg cert @CERT@\narg tls-key @TLSKEY@"
 
 [[handler]]
 type = "self"
@@ -61,8 +64,8 @@ type = "runtime"
 
 [[handler]]
 type = "tcp"
-# the node's door (loopback) and the gate (public)
-allowed_listen = ["@LISTEN@", "@GATE@"]
+# the node's doors (loopback: its own, and the read-only ones) and the gate (public)
+allowed_listen = ["@LISTEN@", "@READ_DOORS@", "@GATE@"]
 # the gate and the peer to the node; the peer to each remote's gate
 allowed_connect = ["@LISTEN@", "@REMOTES@"]
 # the gate upgrades each connection itself (gate.wisp), the peer each dial (peer.wisp), so theater

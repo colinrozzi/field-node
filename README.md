@@ -51,6 +51,8 @@ release-0.1 is frozen; this is the new implementation.
 | `--dir` (`dir`) | the node's directory under it, no leading `/`: `node/` the store, `peer/` the cursors, `gate/` gate-keys and the gate's state | all |
 | `--name` (`name`) | the node's name, and the key its seen chain is signed with | node |
 | `--listen` (`listen`) | the node's door, loopback | node |
+| `--public` (`public`) | the node's read-only door for the public scopes, `127.0.0.1:<port>`; omitted (`-`): none | node |
+| `--reader` (`reader`) | the node's read-only door for every scope but `private/`, the same; omitted (`-`): none | node |
 | `--peer NAME=ADDR` (`peers`) | each node to follow, both ways: `host:port`, or `tls:<sni>:<host>:<port>:<key>` through its gate, `<key>` the key the peer answers that gate's challenge with (made on first start; its public half in `<dir>/peer/<key>.pub`) | peer |
 | `--ca-cert` (`ca-cert`) | the CA the gates' certificates are checked against; omitted: the web roots | peer |
 | `--gate` (`gate`) | the gate's public address | gate |
@@ -60,6 +62,43 @@ release-0.1 is frozen; this is the new implementation.
 The parts run follow from the values: always the node; the peer with any `--peer`; the gate with
 `--gate` (a desktop with no public door gives none). A missing or malformed value stops the entry's
 start file, so a node never runs half-configured.
+
+## Read-only doors (0.2.0, host 0348)
+
+Beside its own door, the node can serve two more on loopback addresses of their own, for readers
+such as a field viewer, with no auth and no writes:
+
+- **public** (`--public`): only the scopes under the prefixes in `<dir>/node/public-scopes`, a file
+  the host installs read-only to the node, read once at the node's start: one prefix a line, `#`
+  comments, blank lines ignored. A prefix matches whole segments: `public` (or `public/`) covers
+  `public` and `public/x`, never `publicity`. A missing or empty file serves nothing, and so does a
+  file with any line that isn't a canonical scope or that is `private` or under it (the node's
+  journal says why).
+- **reader** (`--reader`): every scope but `private/`.
+
+Each serves `head`, `pull`, `after`, `follow`, `get`, `blob`, `has-blob` and `watch`, the node's own
+answers filtered (`src/node/server.wisp`, read-answer):
+
+- `pull`, `after` and `follow` leave out what the door doesn't serve, so a page may hold fewer
+  records, or none, with the same cursor and `more` as on the node's door: a reader pages on to
+  `more 0` and misses nothing it may see.
+- `get` of an event the door doesn't serve answers exactly as a missing one (`no such event`), so it
+  can't be used to learn that an id exists. A scope that isn't canonical is served by neither.
+- `blob` only once the node has found an event that door serves linking it (`link blob <sha256>
+  ...`): a walk of the seen chain, 8 seen events a second, into `<dir>/node/blob-index/` (`reader`,
+  and `public-<the prefix list's fingerprint>`, so a new list walks again). Until then, and for a
+  blob only other events link, `no such blob`, as for a missing one; `has-blob` says `0`.
+- The head and the cursors are seen-event ids, as on the node's door: they say when the store
+  grew, not what it holds. A `pull` from an id that isn't a seen event answers `unknown cursor`, for
+  an event id as for a missing one.
+- Anything else (`admit`, `put-blob`, `sub`, `scope`, ...) is answered `read only` and the
+  connection closed, so a write's body is never read as requests.
+
+Bounds, as the gate's: at most 32 connections each (Theater's `max_connections`, and the door
+closes a 33rd at once) and 8 watchers; a request begun must arrive whole within 10 s, and a
+connection that isn't watching is closed after 300 s without a request; every send has the door's
+10 s write deadline. Each door is the node's child, as its own door is, from an inline manifest:
+its listen address only, no connect, no filesystem, no runtime, no process, no key.
 
 ## Grants
 
@@ -71,9 +110,9 @@ child without a block keeps its spawner's grant:
 
 | | filesystem (read and write) | tcp | keys | other |
 |---|---|---|---|---|
-| **entry** | `<dir>` | listen: the door, the gate; connect: the door, each remote gate; server TLS (the cert), client TLS (verified) | the node's, the gate's, the peer's | runtime: children only; process: `df`; random; lifecycle; messages from its children |
-| **node** | `<dir>/node` | listen: its door's address | its own | runtime: children only (its door and forwarders); process: `df` (before keeping a blob); random (its door's token) |
-| **door**, **forwarders** (the node's children) | none | listen: the door's address | none | no runtime, no process |
+| **entry** | `<dir>` | listen: the doors, the gate; connect: the door, each remote gate; server TLS (the cert), client TLS (verified) | the node's, the gate's, the peer's | runtime: children only; process: `df`; random; lifecycle; messages from its children |
+| **node** | `<dir>/node` | listen: its doors' addresses | its own | runtime: children only (its doors and forwarders); process: `df` (before keeping a blob); random (its doors' tokens) |
+| **door**, **read-only doors**, **forwarders** (the node's children) | none | listen: that door's address | none | no runtime, no process |
 | **peer** | `<dir>/peer` | connect: the door and each remote gate; client TLS, certificates verified | the keys in its `tls:` addresses | no runtime, no process, no listen |
 | **gate** | read `<dir>/gate`, write only `<dir>/gate/gate` | listen: its public address with TLS; connect: the door | its own | no runtime, no process |
 
@@ -114,6 +153,7 @@ nix develop -c tests/test-vectors        # field's vectors (pinned, tests/field.
 nix develop -c tests/test-conformance    # SPEC-node 13 on the package, through its door
 nix develop -c tests/test-entry          # the entry, its children, their grants, two nodes syncing through their gates
 nix develop -c tests/test-gate-caps      # the gate's caps per source and in all (0342)
+nix develop -c tests/test-read-doors     # the read-only doors: what each serves, blobs, no writes, bounds
 nix develop -c tests/test-interop        # beside field's frozen node (its release packages): both ways, each gate
 nix develop -c tests/test-reproducible   # two builds, the same bytes
 ```

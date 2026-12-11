@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.2.0 (unreleased)
+
+Two read-only doors beside the node's own (host ticket 0348, lux's conditions): `arg public` serves
+only the scopes under the prefixes in `<dir>/node/public-scopes` (the host's file, read at start;
+missing, empty or with a bad line, it serves nothing), `arg reader` every scope but `private/`.
+Both are loopback only, with no auth and no writes; every read is filtered by the node, an event or
+blob a door doesn't serve answers as a missing one, and a blob is served only once an event that
+door serves links it. 32 connections, 8 watchers, 10 s for a request begun, 300 s idle (README,
+"Read-only doors"; `tests/test-read-doors`).
+
+A host's manifest needs the two new args (`field-node-manifest` writes `-` for none, and the
+addresses into `allowed_listen` when given): written from the 0.1.0 template, the entry refuses to
+start, as for any missing arg.
+
 ## v0.1.0 (2026-12-09)
 
 The first release (ticket 0334): `field-node.wasm`, one package whose entry actor starts the node,

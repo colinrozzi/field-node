@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# tests/test-read-doors — the node's two read-only doors (host 0348, lux): public, for the scopes in
+# <dir>/node/public-scopes, and reader, for every scope but private/; on the package built from this
+# checkout, beside the node's own door:
+#   - each serves what it should through head, pull, after, follow and get, and nothing else: an
+#     id it doesn't serve answers exactly as a missing one, and no reply carries another's id
+#   - a prefix matches whole segments (public covers public/x, never publicity/x)
+#   - pull pages through the whole chain with fewer records a page, its cursor and more as on the
+#     node's door, ending where the node's door ends
+#   - a blob only once an event that door serves links it; linked only by another, it is missing
+#   - admit and put-blob are refused and the connection closed; nothing is kept
+#   - a missing prefix file, or one with a bad or private line, serves nothing
+#   - a request begun and not finished is closed after PART-MS; past READ-MAX connections, closed
+#   - watch answers the head, as on the node's door
+#   - the entry refuses a read door off loopback, or on the door's own address
+#   - the read doors' manifests, as theater holds them: their own listen only, at most 32
+#     connections, no connect, no filesystem, no runtime, no process, no key; the node's listens
+#   tests/test-read-doors   (THEATER_REPL; FIELD_NODE=<wasm> tests a package built elsewhere)
+set -u
+. "$(dirname "$0")/lib.sh"
+N=$(free); PUB=$(free); RD=$(free)
+mkdir -p "$T/root/r/node"
+printf '# what the public door serves\npublic/\nsite/news  # a comment\n\n' > "$T/root/r/node/public-scopes"
+E=$(spawn r --dir r --name r --listen 127.0.0.1:$N --public 127.0.0.1:$PUB --reader 127.0.0.1:$RD)
+check "the node and both read doors start" both $N $PUB && waitport $RD
+# a second node with no prefix file, a third with a bad line: their public doors serve nothing
+N2=$(free); PUB2=$(free); N3=$(free); PUB3=$(free)
+spawn r2 --dir r2 --name r2 --listen 127.0.0.1:$N2 --public 127.0.0.1:$PUB2 >/dev/null
+mkdir -p "$T/root/r3/node"; printf 'public/\npublic/../chat\n' > "$T/root/r3/node/public-scopes"
+spawn r3 --dir r3 --name r3 --listen 127.0.0.1:$N3 --public 127.0.0.1:$PUB3 >/dev/null
+check "the other two nodes' doors start" both $PUB2 $PUB3
+# a read door off loopback, or on the node's own door: the entry stops before the node starts
+N4=$(free); X4=$(free); N5=$(free)
+spawn r4 --dir r4 --name r4 --listen 127.0.0.1:$N4 --public 0.0.0.0:$X4 >/dev/null
+spawn r5 --dir r5 --name r5 --listen 127.0.0.1:$N5 --reader 127.0.0.1:$N5 >/dev/null
+sleep 3
+check "a public door on 0.0.0.0 is refused: nothing listens" sh -c "! ss -ltn | grep -q ':$N4 \\|:$X4 '"
+check "a reader door on the node's own address is refused" sh -c "! ss -ltn | grep -q ':$N5 '"
+CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" "$N" "$PUB" "$RD" "$T/root/r/node" "$N2" "$PUB2" "$N3" "$PUB3" <<'PY' || fails=$((fails + 1))
+import os, socket, sys, time
+exec(open(os.environ["CLIENT"]).read())
+N, PUB, RD, STORE, N2, PUB2, N3, PUB3 = sys.argv[4:12]
+bad = []
+def check(name, cond, info=""):
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  ({info!r})"[:300]))
+    if not cond: bad.append(name)
+def until(f, n=40):
+    for _ in range(n):
+        if f(): return True
+        time.sleep(0.5)
+    return False
+def body(r): return r.split(b"\n", 1)[1]
+def page(r):
+    lines = body(r).split(b"\n")
+    cur, more = lines[0].split()
+    recs, rest = [], b"\n".join(lines[1:])
+    while rest:
+        h, rest = rest.split(b"\n", 1); n = int(h.split()[3]); recs.append(h.split()[0].decode()); rest = rest[n:]
+    return cur.decode(), int(more), recs
+def pull_all(port):
+    cur, got, pages, raw = "-", [], 0, b""
+    while True:
+        r = req(port, f"pull {cur}\n".encode()); raw += r
+        c, more, recs = page(r); got += recs; pages += 1
+        if c == cur or not more: return c, got, pages, raw
+        cur = c
+MISSING = req(N, b"get " + b"0" * 64 + b"\n")
+MISSING_BLOB = req(N, b"blob " + b"0" * 64 + b"\n")
+
+# the events: public ones among many that aren't, in seen order
+pubs, others, privs = [], [], []
+def put(scope, body_, links=()):
+    e = event("w", scope, body_, links=links); r = admit(N, e)
+    assert r.startswith(b"ok 64"), (scope, r)
+    return e[0]
+b1, l1, _ = blob(N, b"public bytes")
+b2, l2, _ = blob(N, b"chat bytes")
+b3, l3, _ = blob(N, b"private bytes")
+pubs.append(put("public", "p0", links=(l1,)))
+for i in range(70):
+    others.append(put("chat/main", f"c{i}", links=(l2,) if i == 0 else ()))
+    if i % 20 == 0: pubs.append(put(f"public/x{i}", f"p{i}"))
+others.append(put("publicity/x", "not public"))
+pubs.append(put("site/news/a", "news"))
+others.append(put("site/newsroom", "not news"))
+privs.append(put("private/x", "secret", links=(l3,)))
+for p in (N, PUB, RD): until(lambda: req(p, b"head\n").startswith(b"ok 64"))
+time.sleep(2)
+
+end, got, pages, raw = pull_all(PUB)
+check("public: pull pages through to the node's head", end == body(req(N, b"head\n")).decode(), (end, pages))
+check("public: exactly the public events, in order", got == pubs, got)
+check("public: in more than one page, some with no records", 1 < pages and pages >= 2, pages)
+check("public: no other event's id in any page", not any(i.encode() in raw for i in others + privs))
+end, got, pages, raw = pull_all(RD)
+check("reader: every event but private/, in order", set(got) == set(pubs + others) and len(got) == len(pubs + others), len(got))
+check("reader: no private/ id in any page", not any(i.encode() in raw for i in privs))
+r = req(PUB, b"after - - 50\n")
+check("public: after leaves the others out", not any(i.encode() in r for i in others + privs) and pubs[0].encode() in r, r[:80])
+r, cur = b"", "-"
+for _ in range(10):
+    p_ = req(PUB, f"after {cur} site/ 50\n".encode()); r += p_
+    c, more, _ = page(p_)
+    if c == cur or not more: break
+    cur = c
+check("public: after with a prefix: its public events only", pubs[-1].encode() in r and others[-1].encode() not in r and pubs[0].encode() not in r, r[:120])
+fl = b""; cur = "-"
+for _ in range(20):
+    r = req(PUB, f"follow {cur} - -\n".encode()); fl += r
+    c = body(r).split(b"\n")[0].split()[0].decode()
+    if c == cur or c == "-": break
+    cur = c
+check("public: follow leaves the others out", not any(i.encode() in fl for i in others + privs) and pubs[1].encode() in fl)
+check("public: get of a public event", req(PUB, f"get {pubs[0]}\n".encode()) == req(N, f"get {pubs[0]}\n".encode()))
+check("public: get of another scope's, a publicity one's, a private one's: as missing",
+      all(req(PUB, f"get {i}\n".encode()) == MISSING for i in (others[0], others[-3], privs[0])))
+check("reader: get of a chat event", req(RD, f"get {others[0]}\n".encode()) == req(N, f"get {others[0]}\n".encode()))
+check("reader: get of a private/ event: as missing", req(RD, f"get {privs[0]}\n".encode()) == MISSING)
+check("head on each door is the node's", req(PUB, b"head\n") == req(N, b"head\n") == req(RD, b"head\n"))
+
+# blobs: only those an event the door serves links, once its walk has found them
+def blob_of(p, h): return req(p, f"blob {h}\n".encode())
+check("public: a blob a public event links", until(lambda: blob_of(PUB, b1) == b"ok 12\npublic bytes"), blob_of(PUB, b1))
+check("public: a blob only a chat event links: as missing", blob_of(PUB, b2) == MISSING_BLOB, blob_of(PUB, b2))
+check("public: has-blob 0 for it", req(PUB, f"has-blob {b2}\n".encode()) == b"ok 1\n0")
+check("reader: the chat event's blob", until(lambda: blob_of(RD, b2) == b"ok 10\nchat bytes"), blob_of(RD, b2))
+check("reader: a blob only a private/ event links: as missing", blob_of(RD, b3) == MISSING_BLOB, blob_of(RD, b3))
+check("public and reader: a blob no event links: as missing",
+      blob_of(PUB, "f" * 64) == MISSING_BLOB and blob_of(RD, "f" * 64) == MISSING_BLOB)
+
+# no writes: refused, closed, nothing kept
+for name, p in (("public", PUB), ("reader", RD)):
+    e = event("w", "public/w", f"write via {name}")
+    s = socket.create_connection(("127.0.0.1", int(p)), timeout=10)
+    s.sendall(f"admit {e[1]} {len(e[2].encode())}\n".encode() + e[2].encode())
+    r = recv_reply(s); s.settimeout(3)
+    try: closed = s.recv(10) == b""
+    except Exception: closed = False
+    check(f"{name}: admit refused and the connection closed", r == b"err 9\nread only" and closed, r)
+    check(f"{name}: and the event isn't kept", not stored(STORE, e[0]))
+    data = f"blob via {name}".encode(); h = hashlib.sha256(data).hexdigest()
+    s = socket.create_connection(("127.0.0.1", int(p)), timeout=10)
+    s.sendall(f"put-blob {h} {len(data)}\n".encode() + data)
+    check(f"{name}: put-blob refused", recv_reply(s) == b"err 9\nread only")
+    check(f"{name}: and the blob isn't kept", not has_blob(N, h))
+    for verb in (b"sub - -\n", b"scope - - -\n", b"forwarder - -\n"):
+        check(f"{name}: {verb.split()[0].decode()} refused", req(p, verb) == b"err 9\nread only")
+check("public: watch answers the head", req(PUB, b"watch\n") == req(N, b"head\n"))
+
+# prefix files: missing, or a bad line, serve nothing
+for name, n, p in (("no prefix file", N2, PUB2), ("a bad line", N3, PUB3)):
+    e = put_ = event("w", "public/a", name); admit(n, e)
+    until(lambda: e[0].encode() in req(n, b"pull -\n"))
+    check(f"{name}: the public door serves nothing", e[0].encode() not in req(p, b"pull -\n")
+          and req(p, f"get {e[0]}\n".encode()) == MISSING)
+
+# bounds: a request begun and not finished is closed; past READ-MAX connections, closed at once
+s = socket.create_connection(("127.0.0.1", int(PUB)), timeout=20); s.sendall(b"he")
+t0 = time.time(); r = s.recv(10)
+check("a half request is closed in about 10 s", r == b"" and 9 <= time.time() - t0 <= 14, (r, time.time() - t0))
+held = [socket.create_connection(("127.0.0.1", int(PUB)), timeout=5) for _ in range(32)]
+time.sleep(1)
+s = socket.create_connection(("127.0.0.1", int(PUB)), timeout=5)
+try: r = s.recv(10)
+except Exception as x: r = str(x).encode()
+check("the 33rd connection is closed", r == b"", r)
+for h_ in held: h_.close()
+check("then a client is answered again", until(lambda: req(PUB, b"head\n").startswith(b"ok 64")))
+sys.exit(1 if bad else 0)
+PY
+
+# the read doors' manifests as theater holds them (every one of the three nodes'), and the node's
+# listens
+ids_of() { ev '(list-actors)' | grep -o "\"[0-9a-f-]\{36\}\" \"$1\"" | cut -d'"' -f2; }
+for k in field-door-public field-door-reader field-node-node; do
+  for id in $(ids_of $k); do printf '%s ' "$k"; ev "(actor-manifest \"$id\")" | sed 's/^(ok string (tuple) //; s/)$//'; echo; done
+done > "$T/manifests"
+python3 -I - "$T/manifests" "$N" "$PUB" "$RD" <<'PY' || fails=$((fails + 1))
+import json, sys
+bad = []
+def check(name, cond, info=""):
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  ({info!r})"[:300]))
+    if not cond: bad.append(name)
+N, PUB, RD = sys.argv[2:5]
+def h(m, t): return [x for x in m["handler"] if x["type"] == t]
+ms = {}
+for line in filter(str.strip, open(sys.argv[1])):
+    k, j = line.split(" ", 1); m = json.loads(json.loads(j))
+    # the r node's: its node listens on N, its doors on PUB and RD
+    if any(a.endswith(":" + p) for p in (N, PUB, RD) for a in h(m, "tcp")[0]["allowed_listen"]): ms[k] = m
+def pol(m, k): return m.get("permission_policy", {}).get(k, {})
+for k, port in (("field-door-public", PUB), ("field-door-reader", RD)):
+    m = ms[k]; t = h(m, "tcp")[0]
+    check(f"{k}: listens on its address only, at most 32, connects nowhere",
+          t["allowed_listen"] == [f"127.0.0.1:{port}"] and t["allowed_connect"] == [] and t.get("max_connections") == 32, t)
+    check(f"{k}: no path, no runtime, no process, no key",
+          pol(m, "file_system")["config"]["allowed_paths"] == [] and pol(m, "runtime")["type"] == "disallow"
+          and h(m, "process")[0]["max_processes"] == 0 and h(m, "keys")[0]["keys"] == [], m)
+check("the node listens on its three doors", sorted(h(ms["field-node-node"], "tcp")[0]["allowed_listen"]) ==
+      sorted(f"127.0.0.1:{p}" for p in (N, PUB, RD)), h(ms["field-node-node"], "tcp"))
+sys.exit(1 if bad else 0)
+PY
+finish

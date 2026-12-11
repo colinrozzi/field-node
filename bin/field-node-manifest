@@ -5,16 +5,18 @@
 #   --package P  --root R  --dir D  --name N  --listen ADDR       (always)
 #   --peer NAME=ADDR (repeatable)                                 (the peer: one per remote)
 #   --ca-cert C    the CA the remote gates are checked against (default: the web roots)
+#   --public ADDR  the node's read-only door for <dir>/node/public-scopes' scopes (default: none)
+#   --reader ADDR  the node's read-only door for every scope but private/ (default: none)
 #   --gate ADDR --gate-key K --cert C --tls-key K                 (the gate)
 #   --template T   another template (default: the one beside this script, or in the release)
 set -eu
 H=$(cd "$(dirname "$0")/.." && pwd)
 T=$H/package/field-node.toml; [ -f "$T" ] || T=$(dirname "$0")/field-node.toml
-PACKAGE= ROOT= DIR= NAME= LISTEN= GATE= GATE_KEY= CERT= TLSKEY= CA=; PEERS=()
+PACKAGE= ROOT= DIR= NAME= LISTEN= GATE= GATE_KEY= CERT= TLSKEY= CA= PUBLIC=- READER=-; PEERS=()
 while [ $# -gt 0 ]; do
   case $1 in
     --package) PACKAGE=$2 ;; --root) ROOT=$2 ;; --dir) DIR=$2 ;; --name) NAME=$2 ;; --listen) LISTEN=$2 ;;
-    --peer) PEERS+=("$2") ;; --ca-cert) CA=$2 ;; --gate) GATE=$2 ;; --gate-key) GATE_KEY=$2 ;; --cert) CERT=$2 ;; --tls-key) TLSKEY=$2 ;;
+    --peer) PEERS+=("$2") ;; --public) PUBLIC=$2 ;; --reader) READER=$2 ;; --ca-cert) CA=$2 ;; --gate) GATE=$2 ;; --gate-key) GATE_KEY=$2 ;; --cert) CERT=$2 ;; --tls-key) TLSKEY=$2 ;;
     --template) T=$2 ;;
     *) echo "field-node-manifest: unknown $1" >&2; exit 2 ;;
   esac; shift 2
@@ -35,10 +37,12 @@ for p in "${PEERS[@]}"; do
     REMOTES+=("$host:$port"); PKEYS+=("$key")
   else REMOTES+=("$a"); fi
 done
+READS=(); [ "$PUBLIC" = - ] || READS+=("$PUBLIC"); [ "$READER" = - ] || READS+=("$READER")
 join() { local IFS=,; echo "$*"; }
 quoted() { local out= x; for x in "$@"; do out="$out, \"$x\""; done; echo "$out"; }
 sed -e "s|@PACKAGE@|$PACKAGE|g" -e "s|@STATE@|$ROOT|g" -e "s|@DIR@|$DIR|g" -e "s|@PARTS@|$PARTS|g" \
-    -e "s|@NAME@|$NAME|g" -e "s|@LISTEN@|$LISTEN|g" -e "s|@PEERS@|$(join "${PEERS[@]}")|g" \
+    -e "s|@NAME@|$NAME|g" -e "s|@LISTEN@|$LISTEN|g" -e "s|@PUBLIC@|$PUBLIC|g" -e "s|@READER@|$READER|g" \
+    -e "s|, \"@READ_DOORS@\"|$(quoted "${READS[@]}")|" -e "s|@PEERS@|$(join "${PEERS[@]}")|g" \
     -e "s|@GATE@|$GATE|g" -e "s|@GATE_KEY@|$GATE_KEY|g" -e "s|@CERT@|$CERT|g" -e "s|@TLSKEY@|$TLSKEY|g" -e "s|@CA_CERT@|${CA:--}|g" \
     -e "s|, \"@REMOTES@\"|$(quoted "${REMOTES[@]}")|" -e "s|, \"@PEER_KEYS@\"|$(quoted "${PKEYS[@]}")|" "$T" |
   if [ -z "$GATE" ]; then

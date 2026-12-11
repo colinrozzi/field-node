@@ -11,11 +11,11 @@
       pkgs = import nixpkgs { inherit system; };
       # the bundler: theater-repl's linux release binary (statically linked), the version WISP
       # names, by its published sha256; CI checks the same pin (.github/workflows/ci.yml)
-      wisp = pkgs.runCommand "theater-repl-v0.1.88" { } ''
+      wisp = pkgs.runCommand "theater-repl-v0.1.90" { } ''
         mkdir -p $out/bin
         cp ${pkgs.fetchurl {
-          url = "https://github.com/colinrozzi/wisp/releases/download/v0.1.88/theater-repl-linux-x86_64";
-          sha256 = "75ccf2b03651cdf140f00e7f88998fd2ddf19b564e4fd641936c6184644e1612";
+          url = "https://github.com/colinrozzi/wisp/releases/download/v0.1.90/theater-repl-linux-x86_64";
+          sha256 = "1f2e74859dc76c141f955f8a1534d8c93cfad907d4dd10cf2580f934d8f85150";
         }} $out/bin/theater-repl
         chmod +x $out/bin/theater-repl
       '';

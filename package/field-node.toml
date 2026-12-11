@@ -34,7 +34,7 @@
 # server_tls. Without the peer: drop arg peers, the remotes from allowed_connect, the peer keys from
 # keys, arg ca-cert, and client_tls. Each grant the entry doesn't hold is one no child of it can be given.
 name = "field-node"
-version = "0.2.0"
+version = "0.2.1"
 package = "@PACKAGE@"
 initial_state = "start entry.wisp\narg root @STATE@\narg dir @DIR@\narg package @PACKAGE@\narg parts @PARTS@\narg name @NAME@\narg listen @LISTEN@\narg public @PUBLIC@\narg reader @READER@\narg peers @PEERS@\narg ca-cert @CA_CERT@\narg gate @GATE@\narg gate-key @GATE_KEY@\narg cert @CERT@\narg tls-key @TLSKEY@"
 

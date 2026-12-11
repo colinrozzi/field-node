@@ -6,7 +6,9 @@
 ;   arg dir <dir>            its directory, relative to the filesystem root (paths.wisp)
 ;   arg listen <host:port>   its door's address (loopback; a gate relays to it)
 ;   arg package <ref>        this package, which its door and forwarders run too
-; Its door and forwarders are its own children, spawned from inline manifests (server.wisp).
+;   arg public <host:port|-> its read-only door for the scopes in <dir>/public-scopes (loopback)
+;   arg reader <host:port|-> its read-only door for every scope but private/ (loopback)
+; Its doors and forwarders are its own children, spawned from inline manifests (server.wisp).
 (require paths "common/paths.wisp")
 (match (field-dir-set! (start-arg "dir")) ((ok d) d) ((err e) (error (string-append "arg dir: " e))))
 (require server "./server.wisp")
@@ -17,5 +19,8 @@
 (define on-message (lambda (e) (field-node-message e)))
 (define on-tick (lambda (n) (field-tick n)))
 (match (field-package-serve (start-arg "store") (start-arg "listen") (start-arg "package") "node")
-  ((ok door) (msg-send PARENT (string-append "node serving " door)))
+  ((ok door)
+    (match (field-read-doors (start-arg "public") (start-arg "reader") (start-arg "package") "node")
+      ((ok x) (msg-send PARENT (string-append "node serving " door)))
+      ((err e) (error (string-append "the node can't serve its read doors: " e)))))
   ((err e) (error (string-append "the node can't serve: " e))))

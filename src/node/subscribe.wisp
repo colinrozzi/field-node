@@ -121,7 +121,9 @@
       "name = \"field-forwarder\"\nversion = \"0.1.0\"\npackage = \"" (vector-ref EN 9) "\"\n"
       "initial_state = \"start " (if (string=? (vector-ref EN 10) "-") "" (string-append (vector-ref EN 10) "/")) "forwarder.wisp\\nreport " (self) " " token "\"\n"
       "[[handler]]\ntype = \"tcp\"\nallowed_connect = []\nallowed_listen = [\"" (vector-ref EN 2) "\"]\n"
-      "[[handler]]\ntype = \"message-server\"\n"
+      ; messages from its spawner, the node, alone: its sub names what it streams, so no other actor
+      ; may send one (lux, 0348; field #120's senders)
+      "[[handler]]\ntype = \"message-server\"\nsenders = [\"spawner\"]\n"
       "[[handler]]\ntype = \"timer\"\n"
       "[[handler]]\ntype = \"lifecycle\"\n"
       "[[handler]]\ntype = \"keys\"\nkeys = []\n"

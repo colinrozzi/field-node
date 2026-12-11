@@ -20,6 +20,9 @@
 ;   arg parts <list>         which parts run, comma-separated: node,peer,gate (the desktop: node,peer)
 ;   arg name <key>           the node's name, and the key its seen chain is signed with
 ;   arg listen <host:port>   the node's door (loopback)
+;   arg public <addr|->      the node's read-only door for the scopes in <dir>/node/public-scopes
+;                            (127.0.0.1:<port>, or - for none; host 0348)
+;   arg reader <addr|->      the node's read-only door for every scope but private/ (the same)
 ; with peer:
 ;   arg peers <list>         name=addr,...: addr host:port, or tls:<sni>:<host>:<port>:<key> through
 ;                            that node's gate, <key> the key this peer answers its challenge with
@@ -68,6 +71,16 @@
 (define runs? (lambda (p) (has p PARTS)))
 (define NAME (site "name"))
 (define LISTEN (site "listen"))
+; a read-only door's address: 127.0.0.1:<port>, never the door's own, or - for none
+(define digits? (lambda (s i) (if (>= i (string-len s)) (< 0 i) (if (and (<= 48 (string-ref s i)) (<= (string-ref s i) 57)) (digits? s (+ i 1)) false))))
+(define read-door (lambda (k)
+  (let (v (site k))
+    (if (or (string=? v "-") (and (has-prefix v "127.0.0.1:") (and (digits? (substring v 10 (string-len v)) 0) (not (string=? v LISTEN))))) v
+      (error (string-append "arg " k ": 127.0.0.1:<port> other than the door's, or -: " v))))))
+(define PUBLIC (if (runs? "node") (read-door "public") "-"))
+(define READER (if (runs? "node") (read-door "reader") "-"))
+(if (and (not (string=? PUBLIC "-")) (string=? PUBLIC READER)) (error "arg public and arg reader: one address each") 0)
+(define DOORS (fold (lambda (acc a) (if (string=? a "-") acc (list-push acc a))) (list LISTEN) (list PUBLIC READER)))
 (define PEERS (if (runs? "peer") (commas (site "peers")) (list)))
 ; a peer's addr: host:port, or tls:<sni>:<host>:<port>:<key> -> (connect-address key-or-"")
 (define peer-addr (lambda (item)
@@ -110,16 +123,17 @@
 (define no-process "[[handler]]\ntype = \"process\"\nallowed_programs = []\nmax_processes = 0\n")
 (define no-runtime "[permission_policy.runtime]\ntype = \"disallow\"\n")
 
-; the node: its store's directory, its door's listen, its own key; runtime for its door and
-; forwarders only; df, which the store runs before keeping a blob; random, its door's token
+; the node: its store's directory, its doors' listens, its own key; runtime for its doors and
+; forwarders only; df, which the store runs before keeping a blob; random, its doors' tokens
 (define node-manifest (lambda ()
   (let (dir (string-append DIR "/node"))
     (string-append
       (head "node" "node/start.wisp"
-        (list (list "store" NAME) (list "dir" dir) (list "listen" LISTEN) (list "package" PACKAGE)))
+        (list (list "store" NAME) (list "dir" dir) (list "listen" LISTEN) (list "package" PACKAGE)
+              (list "public" PUBLIC) (list "reader" READER)))
       "[[handler]]\ntype = \"message-server\"\nsenders = [\"children\"]\n"
       "[[handler]]\ntype = \"runtime\"\n"
-      "[[handler]]\ntype = \"tcp\"\nallowed_listen = " (quoted (list LISTEN)) "\nallowed_connect = []\n"
+      "[[handler]]\ntype = \"tcp\"\nallowed_listen = " (quoted DOORS) "\nallowed_connect = []\n"
       "[[handler]]\ntype = \"process\"\nallowed_programs = [\"df\"]\nmax_processes = 2\n"
       "[[handler]]\ntype = \"keys\"\nkeys = " (quoted (list NAME)) "\n"
       "[[handler]]\ntype = \"random\"\n"

@@ -64,3 +64,19 @@ in `/var/lib/host/keys`; nothing is re-keyed, and server3's gate-keys needs no c
 - The journal shows `field-node: started the node`, `the peer`, `the gate`, and
   `field-peer: server3: following`.
 - server3's node gets a test event made on server2, and the other way.
+
+## The read-only doors (0.2.0, host 0348)
+
+For server2's field viewer behind the front, the node serves two more loopback doors (README,
+"Read-only doors"): `--public 127.0.0.1:7801` for the reviewed public prefixes and `--reader
+127.0.0.1:7802` for every scope but `private/`. Add both flags to the `field-node-manifest` line
+above, and install the prefix list read-only where the node reads it:
+
+```nix
+host.services.field-node.readOnly."node/public-scopes" = ./hosts/server2/public-scopes;
+```
+
+(bound at `/var/lib/host/field-node/node/public-scopes`, inside the node's directory, which its grant
+covers; it can read the file and not change it). The public viewer's manifest connects to 7801
+only, the private one's (behind the front's login) to 7802, and neither to 7800, so a request with
+no login can't reach a non-public event even if the viewer's own filter fails.

@@ -13,21 +13,35 @@
 ; put-blob) is answered "request too large" and closed, never forwarded; Theater's max_connections
 ; in the door's manifest caps the connections. Its manifest has no runtime: it can't spawn, stop or
 ; kill anything.
+; Read only (arg mode public or reader, host 0348, lux): the same door on another address, passing
+; only reads (READS, and watch) to the node as "<mode> <request>", which the node filters to what
+; that door serves (server.wisp, read-answer). Anything else is answered "read only" and the
+; connection closed, so a write's body is never read as requests. Bounds as the gate's: at most
+; READ-MAX connections and WATCH-MAX watchers; a request has PART-MS to arrive whole once begun, and
+; a connection that isn't watching is closed after IDLE-MS without a request.
 (event-buffer 64)
 (msg-register)
 (tcp-set-write-timeout 10000)
 
 (define MAX-REQUEST 20000)
 (define MAX-BLOB 2097152)
-; 0 the node's actor, 1 the listen address, 2 watching (0/1 subscribed)
-(define D (vector "" "" 0))
+; 0 the node's actor, 1 the listen address, 2 watching (0/1 subscribed), 3 the mode: full, public
+; or reader
+(define D (vector "" "" 0 "full"))
+(define READS (list "head" "pull" "follow" "get" "after" "blob" "has-blob"))
+(define READ-MAX 32)
+(define WATCH-MAX 8)
+(define PART-MS 10000u64)
+(define IDLE-MS 300000u64)
+; read only: connection -> its deadline
+(define DL (hash-map))
 ; listen, and until it binds try again every second: the door from before a node restart holds the
 ; address until its link stops it, a moment after the new node spawns this one
 (define listen (lambda ()
   (match (tcp-listen (vector-ref D 1))
     ((ok l) (begin (clear-interval "listen") "listening"))
     ((err e) (begin (set-interval "listen" 1000) e)))))
-(define on-tick (lambda (name) (if (string=? name "listen") (listen) "other")))
+(define on-tick (lambda (name) (if (string=? name "listen") (listen) (if (string=? name "sweep") (sweep (map-keys DL) (now)) "other"))))
 ; connection -> its unanswered bytes; HANDED: connections given to a forwarder (their bytes are
 ; dropped; a sentinel in BUF would mix a number into string comparisons)
 (define BUF (hash-map))
@@ -63,7 +77,7 @@
     ((ok b) (let (r (bytes->string b)) (if (string=? r "") (reply "err" "the node gave no answer") r)))
     ((err e) (reply "err" "the node is unreachable")))))
 
-(define close-conn (lambda (cid) (begin (map-delete! BUF cid) (map-delete! HANDED cid) (map-delete! WATCH cid) (tcp-close cid) "closed")))
+(define close-conn (lambda (cid) (begin (map-delete! BUF cid) (map-delete! HANDED cid) (map-delete! WATCH cid) (map-delete! DL cid) (tcp-close cid) "closed")))
 
 ; sub on cid: ask the node for a forwarder; the connection waits for its start report
 (define sub (lambda (cid w)
@@ -86,6 +100,7 @@
         (let (rest (substring buf (+ j 1) (string-len buf)))
           (if (null? w) (drain cid rest)
             (let (verb (list-get w 0))
+              (if (read-only?) (read-drain cid w verb (substring buf 0 j) rest)
               (if (or (string=? verb "admit") (string=? verb "put-blob"))
                 (let (n (if (< (length w) 3) -1 (str->num (list-get w 2))))
                   (if (< n 0) (begin (tcp-send cid (reply "err" (string-append verb " wants <name> <len>"))) (drain cid rest))
@@ -106,12 +121,56 @@
                       (map-set! WATCH cid 1)
                       (tcp-send cid (ask "head\n"))
                       (drain cid rest))
-                    (begin (tcp-send cid (ask (string-append (substring buf 0 j) "\n"))) (drain cid rest)))))))))))))
+                    (begin (tcp-send cid (ask (string-append (substring buf 0 j) "\n"))) (drain cid rest))))))))))))))
+
+(define read-only? (lambda () (not (string=? (vector-ref D 3) "full"))))
+(define member? (lambda (x xs) (if (null? xs) 0 (if (string=? x (car xs)) 1 (member? x (cdr xs))))))
+; a read-only door's request: a read goes to the node as "<mode> <line>"; watch as on the node's
+; door, up to WATCH-MAX; anything else closes the connection
+(define read-drain (lambda (cid w verb line rest)
+  (if (= (member? verb READS) 1)
+    (begin (tcp-send cid (ask (string-append (vector-ref D 3) " " line "\n"))) (drain cid rest))
+    (if (string=? verb "watch")
+      (if (and (= (match (map-get WATCH cid) ((some x) 0) ((none) 1)) 1) (<= WATCH-MAX (length (map-keys WATCH))))
+        (begin (tcp-send cid (reply "err" "too many watchers")) (close-conn cid) "")
+        (begin
+          (if (= (vector-ref D 2) 0)
+            (begin (ask (string-append "subscribe " (self) " - -\n")) (vector-set! D 2 1)) 0)
+          (map-set! WATCH cid 1)
+          (tcp-send cid (ask "head\n"))
+          (drain cid rest)))
+      (begin (tcp-send cid (reply "err" "read only")) (close-conn cid) "")))))
+
+; past its deadline, a read-only door's connection is closed
+(define sweep (lambda (cids t)
+  (if (null? cids) "swept"
+    (begin
+      (match (map-get DL (car cids))
+        ((some d) (if (< d t) (close-conn (car cids)) 0))
+        ((none) 0))
+      (sweep (cdr cids) t)))))
+; a read-only connection's deadline after its data: PART-MS for a request begun (from when it began),
+; else IDLE-MS, or none while it watches
+(define set-deadline (lambda (cid left was)
+  (if (not (read-only?)) 0
+    (if (< 0 (string-len left))
+      (if (< 0 (string-len was)) 0 (map-set! DL cid (+ (now) PART-MS)))
+      (match (map-get WATCH cid)
+        ((some x) (map-delete! DL cid))
+        ((none) (map-set! DL cid (+ (now) IDLE-MS))))))))
 
 (define handed? (lambda (cid) (match (map-get HANDED cid) ((some x) 1) ((none) 0))))
-(define limit-for (lambda (buf) (if (= (has-prefix buf "put-blob ") 1) (+ MAX-BLOB 200) MAX-REQUEST)))
+(define limit-for (lambda (buf) (if (and (not (read-only?)) (= (has-prefix buf "put-blob ") 1)) (+ MAX-BLOB 200) MAX-REQUEST)))
 
-(define on-connection (lambda (cid) (begin (tcp-activate cid) (tcp-set-active cid "active") (map-set! BUF cid "") "connected")))
+(define on-connection (lambda (cid)
+  (begin
+    (tcp-activate cid)
+    (if (and (read-only?) (<= READ-MAX (length (map-keys BUF))))
+      (begin (tcp-close cid) "refused: the door is full")
+      (begin
+        (tcp-set-active cid "active") (map-set! BUF cid "")
+        (if (read-only?) (map-set! DL cid (+ (now) IDLE-MS)) 0)
+        "connected")))))
 (define on-data (lambda (e)
   (let (cid (car e))
     (match (map-get BUF cid)
@@ -120,10 +179,11 @@
         (if (= (handed? cid) 1) "dropped: a forwarder's"
           (let (left (drain cid (string-append old (bytes->string (car (cdr e))))))
             (if (= (handed? cid) 1) "handed on"
+              (if (= (match (map-get BUF cid) ((some x) 0) ((none) 1)) 1) "closed"
               (if (< (limit-for left) (string-len left))
                 (begin (tcp-send cid (reply "err" "request too large")) (close-conn cid) "too large")
-                (begin (map-set! BUF cid left) "data"))))))))))
-(define on-close (lambda (e) (begin (map-delete! BUF (car e)) (map-delete! WATCH (car e)) "closed")))
+                (begin (set-deadline cid left old) (map-set! BUF cid left) "data")))))))))))
+(define on-close (lambda (e) (begin (map-delete! BUF (car e)) (map-delete! WATCH (car e)) (map-delete! DL (car e)) "closed")))
 
 ; a watcher whose write fails (gone, or slower than the 10 s write timeout) is dropped, so it holds
 ; the door up at most once (lux); watch retires once its users subscribe instead
@@ -167,7 +227,9 @@
     ; door left from before a node restart would hold the address its successor needs (lux, 0281).
     ; A link needs the lifecycle gate (lifecycle monitor = true in the node's manifest; a child keeps
     ; it): refused, the door doesn't start, so the node says it can't start its door (server3, 12-05)
-    (begin (vector-set! D 0 (list-get w 0)) (vector-set! D 1 (list-get w 1))
+    (begin (vector-set! D 0 (list-get w 0)) (vector-set! D 1 (list-get w 1)) (vector-set! D 3 (start-arg "mode"))
+      (if (member? (vector-ref D 3) (list "full" "public" "reader")) 0 (error (string-append "arg mode: " (vector-ref D 3))))
+      (if (read-only?) (set-interval "sweep" 1000) 0)
       (match (link (list-get w 0))
         ((err e) (error (string-append "the door can't link to its node (" e "): its manifest needs lifecycle monitor = true")))
         ((ok v) (listen))))))

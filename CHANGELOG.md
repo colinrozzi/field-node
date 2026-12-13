@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.2.2 (2026-12-13)
+
+A cursor is any seen event on the node's own chain, whatever its scope (ticket 0350, lux's condition).
+`pull`, `after` and `follow` (and a subscription's `after`) checked a cursor's seen event by its scope
+string: `field/seen/<node>`, or the path form under the node's current dir. A seen event written
+before v0.1.30 names the store's path, and server2's store moved with host 0343, so every older
+cursor there (`var/lib/host/field-node/seen/server2-node`) was "unknown cursor", and field-view
+v0.1.1/v0.1.2 wiped and rebuilt on it in a loop. Now a cursor must be reached by the chain's links
+(the head, or an id with a `seen-next` link, which only the store writes), be a `field.seen` and be
+signed by the node's own key. Any other id, a private event's included, gets the same "unknown cursor"
+as before. That also closes a looser case: a `field.seen` signed by another key, with the node's scope,
+held in the store, was accepted. tests/test-read-doors splices an old-scope seen event into a chain.
+
+field-node.wasm is `58ce3c52137c74c47b9385c27923858d4bfb21dd75cd8f1e777f78744fc6df8a` (wisp v0.1.90).
+
 ## v0.2.1 (2026-12-11)
 
 Rebuilt with wisp v0.1.90 (WISP, flake.nix), whose bundler composes with packr 0.25.3 (wisp #205,

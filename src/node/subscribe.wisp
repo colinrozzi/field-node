@@ -80,18 +80,39 @@
     (if (>= i (string-len s)) 1
       (let (c (s32 (string-ref s i)))
         (if (or (and (>= c 48) (<= c 57)) (and (>= c 97) (<= c 102))) (hex? s (+ i 1)) 0)))))
-  ; after: - or a seen event this node holds (a typo must not mean "from the start", lux)
+  ; after: - or an event on this node's own seen chain (a typo must not mean "from the start", lux).
+  ; On the chain means reached by its links: the head, or an id with a seen-next/<id> link, which only
+  ; the store's record-seen writes. The event must also be a field.seen signed by this node's key. Not
+  ; the scope: one written before v0.1.30 has the store's path in it, and server2's moved with 0343
+  ; (var/lib/host/field-node/seen/server2-node), so a scope check turned its older cursors away and
+  ; field-view looped on them. Any other id, a private event's included, is "unknown cursor" alike.
   (define after-ok? (lambda (a)
     (if (string=? a "-") 1
       (if (or (not (= (string-len a) 64)) (= (hex? a 0) 0)) 0
-        (match (fs-read-text (fpath (string-append "events/" (substring a 0 2) "/" (substring a 2 64))))
-          ; a seen event's scope is field/seen/<store> (store.wisp); one written before v0.1.30 has
-          ; <dir>/seen/<store>, and stays a valid cursor (server2 holds thousands)
-          ((ok t) (let (me (match (fs-read-text (fpath "node")) ((ok n) n) ((err e) "")))
-                    (if (string=? me "") 0
-                      (if (= (has-sub t (string-append "\nscope field/seen/" me "\n") 0) 1) 1
-                        (has-sub t (string-append "\nscope " (fpath "seen/") me "\n") 0)))))
-          ((err e) 0))))))
+        (if (= (on-seen-chain? a) 0) 0
+          (match (fs-read-text (fpath (string-append "events/" (substring a 0 2) "/" (substring a 2 64))))
+            ((ok t) (own-seen? t))
+            ((err e) 0)))))))
+  (define on-seen-chain? (lambda (a)
+    (match (fs-read-text (fpath (string-append "seen-next/" a)))
+      ((ok n) 1)
+      ((err e) (match (fs-read-text (fpath "seen-head")) ((ok h) (if (string=? h a) 1 0)) ((err x) 0))))))
+  ; t is an event file: "sig <hex>\n", then the canonical text, whose header starts field 1, author,
+  ; scope, kind in that order (eventmodel.wisp); a scope holds no newline, so the first "\nkind " is it
+  (define own-seen? (lambda (t)
+    (let (me (match (fs-read-text (fpath "node")) ((ok n) n) ((err e) "")))
+      (let (key (if (string=? me "") "" (match (key-public me) ((ok k) k) ((err e) ""))))
+        (let (i (string-index t (string-ref "\n" 0) 0))
+          (let (head (string-append "\nfield 1\nauthor " key "\nscope "))
+            (if (or (string=? key "") (< i 0) (< (string-len t) (+ i (string-len head)))) 0
+              (if (not (string=? (substring t i (+ i (string-len head))) head)) 0
+                (let (k (find-sub t "\nkind " i))
+                  (let (want "\nkind field.seen\n")
+                    (if (or (< k 0) (< (string-len t) (+ k (string-len want)))) 0
+                      (if (string=? (substring t k (+ k (string-len want))) want) 1 0))))))))))))
+  (define find-sub (lambda (s pat i)
+    (if (< (string-len s) (+ i (string-len pat))) -1
+      (if (string=? (substring s i (+ i (string-len pat))) pat) i (find-sub s pat (+ i 1))))))
   ; the same check for pull, after and follow (server.wisp, 0293)
   (define field-after-ok? (lambda (a) (after-ok? a)))
   ; an actor id: 36 of hex and -

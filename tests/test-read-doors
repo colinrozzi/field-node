@@ -155,6 +155,36 @@ for name, n, p in (("no prefix file", N2, PUB2), ("a bad line", N3, PUB3)):
     check(f"{name}: the public door serves nothing", e[0].encode() not in req(p, b"pull -\n")
           and req(p, f"get {e[0]}\n".encode()) == MISSING)
 
+# cursors: any seen event on the node's own chain, whatever its scope. One written before v0.1.30
+# names the store's path, and a store moved since (server2's, 0343) still holds those: as here, where
+# one is spliced into r's chain as an old store has it. Nothing else is a cursor, and every other id
+# gets the same answer
+UNKNOWN = req(N, b"pull " + b"0" * 64 + b"\n")
+def plant(eid, sig, text):
+    os.makedirs(f"{STORE}/events/{eid[:2]}", exist_ok=True)
+    open(f"{STORE}/events/{eid[:2]}/{eid[2:]}", "w").write(f"sig {sig}\n{text}")
+head0 = body(req(N, b"head\n")).decode()
+old = event("r", "var/lib/host/field-node/seen/r", "", kind="field.seen", parents=(head0,))
+plant(*old)
+open(f"{STORE}/seen-next/{head0}", "w").write(old[0]); open(f"{STORE}/seen-head", "w").write(old[0])
+after_old = put("public/after", "after the old seen event")
+until(lambda: after_old.encode() in req(N, f"pull {old[0]}\n".encode()))
+for name, p in (("node", N), ("public", PUB), ("reader", RD)):
+    check(f"{name}: pull after a seen event with an old scope pages on", until(lambda: after_old.encode() in req(p, f"pull {old[0]}\n".encode())),
+          req(p, f"pull {old[0]}\n".encode())[:80])
+check("node: after and follow take it too", req(N, f"after {old[0]} - 50\n".encode()) != UNKNOWN
+      and req(N, f"follow {old[0]} - -\n".encode()) != UNKNOWN)
+stray = event("r", "var/lib/host/field-node/seen/r", "", kind="field.seen", parents=(head0,))
+plant(*stray)
+foreign = event("w", "field/seen/r", "", kind="field.seen", parents=(head0,))
+plant(*foreign); open(f"{STORE}/seen-next/{foreign[0]}", "w").write(after_old)
+for name, p in (("node", N), ("public", PUB), ("reader", RD)):
+    for what, i in (("the node's own seen event, off the chain", stray[0]), ("a seen event another key signed", foreign[0]),
+                    ("a private event", privs[0]), ("a public one", pubs[0]), ("one it doesn't hold", "f" * 64)):
+        check(f"{name}: {what}: unknown cursor, as any other", req(p, f"pull {i}\n".encode()) == UNKNOWN,
+              req(p, f"pull {i}\n".encode())[:60])
+check("an unknown cursor says so", UNKNOWN == b"err 14\nunknown cursor", UNKNOWN)
+
 # bounds: a request begun and not finished is closed; past READ-MAX connections, closed at once
 s = socket.create_connection(("127.0.0.1", int(PUB)), timeout=20); s.sendall(b"he")
 t0 = time.time(); r = s.recv(10)

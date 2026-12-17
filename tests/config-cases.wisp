@@ -75,6 +75,9 @@
 (check "a key that isn't 64 hex or -" (string=? (why S6 "d5") "key is not 64 hex or -"))
 (check "a host with a quote" (string=? (why S6 "d6") "addr is not host:port or tls:<sni>:<host>:<port>"))
 (check "a port of 6 digits" (string=? (why S6 "d7") "addr is not host:port or tls:<sni>:<host>:<port>"))
+(check "ports 0, 65536 and 07800 aren't; 1 and 65535 are"
+  (and (not (config-addr? "h:0")) (not (config-addr? "h:65536")) (not (config-addr? "h:07800")) (not (config-addr? "h:99999"))
+       (config-addr? "h:1") (config-addr? "h:65535") (config-addr? "tls:h:h:7443")))
 (check "a kind that isn't a step" (string=? (why S6 "d8") "not a step: peer.rename"))
 (check "a node.bless in the config scope is not a blessing" (and (string=? (why S6 "d9") "not a step: node.bless") (string=? (text S6 0) "after 0\n")))
 (check "of two lines with one name, the first counts"

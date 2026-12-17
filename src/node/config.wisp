@@ -11,7 +11,7 @@
 ; lines with one name, the first counts). <name> is a-z 0-9 . _ -, 1-64, not ending in -push (the
 ; peer's push direction's files). <addr> is <host>:<port> (plain TCP) or tls:<sni>:<host>:<port>
 ; (TLS through that node's gate, answering its challenge with this node's peer key), a host and an
-; sni a-z 0-9 . -, 1-253, a port 1-5 digits. <key> is the public key that peer's own peer proves
+; sni a-z 0-9 . -, 1-253, a port 1-65535. <key> is the public key that peer's own peer proves
 ; itself with at this node's gate, or - for none (it isn't let in).
 ;
 ; A step counts only if its signer may change peers when it is admitted (blessings-allows? kind
@@ -73,7 +73,10 @@
   (define config-peer-name? (lambda (s)
     (and (< 0 (string-len s)) (<= (string-len s) 64) (every-char s name-char? 0) (not (ends-with? s "-push")))))
   (define host? (lambda (s) (and (< 0 (string-len s)) (<= (string-len s) 253) (every-char s host-char? 0))))
-  (define port? (lambda (s) (and (< 0 (string-len s)) (<= (string-len s) 5) (every-char s digit? 0))))
+  ; 1-65535, as digits (no sign, no leading 0)
+  (define port? (lambda (s)
+    (and (< 0 (string-len s)) (<= (string-len s) 5) (every-char s digit? 0) (not (= (code s 0) 48))
+         (<= (digits-from s 0 0) 65535))))
   ; host:port, or tls:sni:host:port
   (define config-addr? (lambda (s)
     (let (ws (split s ":"))

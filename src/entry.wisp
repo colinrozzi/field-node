@@ -25,16 +25,28 @@
 ;   arg reader <addr|->      the node's read-only door for every scope but private/ (the same)
 ;   arg bless <list|->       the keys the node blesses at its first start: <key>=<kind>+<kind>,...
 ;                            (kinds peers, fields, run:NAME, admin; docs/NODE.md 3), or - for none
+;   arg config-reset <0|1>   1: the node's config is the site's again (docs/NODE.md 4; below)
 ; with peer:
 ;   arg peers <list>         name=addr,...: addr host:port, or tls:<sni>:<host>:<port>:<key> through
 ;                            that node's gate, <key> the key this peer answers its challenge with
 ;   arg ca-cert <path|->     the CA the gates' certificates are checked against; - for the web roots
+;   arg connect <list|->     host:port or host (any port),...: more addresses the host's manifest lets
+;                            the entry reach, for peers the config adds; - for none
 ; with gate:
 ;   arg gate <host:port>     the gate's public address
 ;   arg gate-key <key>       the gate's key, which signs only its nonces
 ;   arg cert <path>          the TLS certificate and key (theater wants a child's to be its spawner's)
 ;   arg tls-key <path>
 ; A missing or malformed value stops the start file: the node never runs half-configured.
+;
+; The config (docs/NODE.md 4, src/node/config.wisp): the node sends "node config\n<text>" before it
+; serves and whenever a step changes it, and the entry applies it over the site's peers, name by
+; name: a "peer <name> <addr> <key>" line adds or replaces that peer, "removed <name>" drops it. The
+; peer child's grants (its connects, its keys) are fixed in its manifest, so a changed set of peers
+; restarts it with a new one; a tls: peer the config adds answers with the site's peer key (the first
+; tls: peer's <key>). A config peer the entry can't grant (its address outside arg peers and arg
+; connect, or tls: with no peer key) is left out, and the log says why. The gate's part is written to
+; <dir>/gate/config ("peer <name> <key>", "removed <name>"), which the gate reads over gate-keys.
 (require list "std/list.wisp")   ; map, fold
 (event-buffer 64)
 
@@ -84,6 +96,8 @@
 (if (and (not (string=? PUBLIC "-")) (string=? PUBLIC READER)) (error "arg public and arg reader: one address each") 0)
 (define DOORS (fold (lambda (acc a) (if (string=? a "-") acc (list-push acc a))) (list LISTEN) (list PUBLIC READER)))
 (define BLESS (if (runs? "node") (site "bless") "-"))
+(define CONFIG-RESET (if (runs? "node") (site "config-reset") "0"))
+(if (has CONFIG-RESET (list "0" "1")) 0 (error (string-append "arg config-reset: 0 or 1: " CONFIG-RESET)))
 (define PEERS (if (runs? "peer") (commas (site "peers")) (list)))
 ; a peer's addr: host:port, or tls:<sni>:<host>:<port>:<key> -> (connect-address key-or-"")
 (define peer-addr (lambda (item)
@@ -100,6 +114,9 @@
 (define PEER-CONNECT (map (lambda (a) (list-get a 0)) PEER-ADDRS))
 (define PEER-KEYS (fold (lambda (acc a) (if (string=? (list-get a 1) "") acc (list-push acc (list-get a 1)))) (list) PEER-ADDRS))
 (define CA-CERT (if (runs? "peer") (site "ca-cert") "-"))
+(define CONNECT (if (runs? "peer") (let (v (site "connect")) (if (string=? v "-") (list) (commas v))) (list)))
+; the key a tls: peer the config adds answers its gate with: the site's first tls: peer's
+(define PEER-KEY (if (null? PEER-KEYS) "" (car PEER-KEYS)))
 (define GATE (if (runs? "gate") (site "gate") ""))
 (define GATE-KEY (if (runs? "gate") (site "gate-key") ""))
 (define CERT (if (runs? "gate") (site "cert") ""))
@@ -133,7 +150,7 @@
     (string-append
       (head "node" "node/start.wisp"
         (list (list "store" NAME) (list "dir" dir) (list "listen" LISTEN) (list "package" PACKAGE)
-              (list "public" PUBLIC) (list "reader" READER) (list "bless" BLESS)))
+              (list "public" PUBLIC) (list "reader" READER) (list "bless" BLESS) (list "config-reset" CONFIG-RESET)))
       "[[handler]]\ntype = \"message-server\"\nsenders = [\"children\"]\n"
       "[[handler]]\ntype = \"runtime\"\n"
       "[[handler]]\ntype = \"tcp\"\nallowed_listen = " (quoted DOORS) "\nallowed_connect = []\n"
@@ -144,20 +161,25 @@
       "[permission_policy.runtime]\ntype = \"restrict\"\nconfig = { inspect = false, mutate = false, children = true }\n"))))
 
 ; the peer: tcp to the node and the remotes' gates only, never a listen, the gates' certificates
-; verified; the keys it answers their challenges with; no store, no process, no runtime
+; verified; the keys it answers their challenges with; no store, no process, no runtime. Its remotes
+; are the peers now (CUR: the site's, with the node's config over them)
 (define peer-manifest (lambda ()
   (let (dir (string-append DIR "/peer"))
+    (let (addrs (map peer-addr (cur-peers)))
     (string-append
       (head "peer" "peer/start.wisp"
-        (list (list "peers" (join PEERS ",")) (list "local" LISTEN) (list "dir" dir)))
+        (list (list "peers" (join (cur-peers) ",")) (list "local" LISTEN) (list "dir" dir)))
       "[[handler]]\ntype = \"message-server\"\nsenders = []\n"
-      "[[handler]]\ntype = \"tcp\"\nallowed_listen = []\nallowed_connect = " (quoted (list-push PEER-CONNECT LISTEN)) "\n"
+      "[[handler]]\ntype = \"tcp\"\nallowed_listen = []\nallowed_connect = "
+        (quoted (list-push (map (lambda (a) (list-get a 0)) addrs) LISTEN)) "\n"
       "client_tls = { enabled = true, skip_verify = false, auto_handshake = false"
         (if (string=? CA-CERT "-") "" (string-append ", ca_cert = \"" CA-CERT "\"")) " }\n"
       no-process
-      "[[handler]]\ntype = \"keys\"\nkeys = " (quoted PEER-KEYS) "\n"
+      "[[handler]]\ntype = \"keys\"\nkeys = "
+        (quoted (fold (lambda (acc a) (if (or (string=? (list-get a 1) "") (has (list-get a 1) acc)) acc (list-push acc (list-get a 1))))
+                      (list) addrs)) "\n"
       (files dir dir)
-      no-runtime))))
+      no-runtime)))))
 
 ; the gate: tls on its public address, connect to the node only; its own key; it reads gate-keys
 ; in its directory (the host's, read-only to it) and writes only its state, <dir>/gate
@@ -177,6 +199,69 @@
 (define manifest (lambda (part)
   (if (string=? part "node") (node-manifest) (if (string=? part "peer") (peer-manifest) (gate-manifest)))))
 
+; ── the config (docs/NODE.md 4) ─────────────────────────────────────────
+; CUR: 0 the peers now, as name=addr items (the site's, with the node's config over them), 1 whether
+; the node serves yet (the peer starts only then)
+(define CUR (vector PEERS false))
+(define cur-peers (lambda () (vector-ref CUR 0)))
+(define nls (lambda (s) (split-on s (string-ref "\n" 0) 0 (list))))
+(define words (lambda (s) (split-on s (string-ref " " 0) 0 (list))))
+(define item-name (lambda (item) (substring item 0 (string-index item (string-ref "=" 0) 0))))
+(define host-of (lambda (a i) (if (< i 0) a (if (= (string-ref a i) 58) (substring a 0 i) (host-of a (- i 1))))))
+; may the entry reach addr? an address of the site's peers, or of arg connect (a host alone: any port)
+(define reachable? (lambda (addr)
+  (or (has addr PEER-CONNECT)
+      (not (null? (filter (lambda (c) (or (string=? c addr) (and (< (string-index c (string-ref ":" 0) 0) 0)
+                                                                   (string=? c (host-of addr (- (string-len addr) 1))))))
+                          CONNECT))))))
+; the config's lines: (peer name addr key) and (removed name), each word one safe word
+(define config-lines (lambda (text)
+  (filter (lambda (ws) (and (fold (lambda (acc w) (and acc (safe? w 0))) true ws)
+                            (or (and (= (list-len ws) 4) (string=? (car ws) "peer"))
+                                (and (= (list-len ws) 2) (string=? (car ws) "removed")))))
+          (map words (nls text)))))
+; a config peer as a name=addr item, or "" (said why) if the entry can't grant it
+(define config-item (lambda (ws)
+  (let (name (list-get ws 1))
+    (let (addr (list-get ws 2))
+      (let (tls (has-prefix addr "tls:"))
+        (let (item (string-append name "=" addr (if tls (string-append ":" PEER-KEY) "")))
+          (let (to (if tls (let (cs (colons addr)) (string-append (list-get cs 2) ":" (list-get cs 3))) addr))
+            (if (and tls (string=? PEER-KEY ""))
+              (begin (log (string-append "field-node: config peer " name " left out: tls with no peer key (no tls: peer in arg peers)")) "")
+              (if (not (reachable? to))
+                (begin (log (string-append "field-node: config peer " name " left out: " to " is outside the manifest's connects (arg peers, arg connect)")) "")
+                item)))))))))
+(define write-gate (lambda (ls)
+  (begin
+    (fs-mkdir (string-append DIR "/gate"))
+    (fs-write (string-append DIR "/gate/config")
+      (fold (lambda (acc ws)
+              (string-append acc (if (and (string=? (car ws) "peer") (not (string=? (list-get ws 3) "-")))
+                                   (string-append "peer " (list-get ws 1) " " (list-get ws 3) "\n")
+                                   (string-append "removed " (list-get ws 1) "\n"))))
+            "" ls)))))
+; the peer child again, with the peers now (none: it stays stopped)
+(define restart-peer (lambda ()
+  (let (a (list-get (kid "peer") 0))
+    (begin
+      (clear-interval "start peer")
+      (if (string=? a "") 0 (begin (map-delete! BY a) (stop-actor a)))
+      (map-set! KIDS "peer" (list "" 0u64 0))
+      (if (null? (cur-peers)) (begin (log "field-node: no peers: the peer stays stopped") "no peers") (start "peer"))))))
+(define apply-config (lambda (text)
+  (let (ls (config-lines text))
+    (let (names (map (lambda (ws) (list-get ws 1)) ls))
+      (let (ps (fold (lambda (acc ws) (if (string=? (car ws) "peer") (let (it (config-item ws)) (if (string=? it "") acc (list-push acc it))) acc))
+                     (filter (lambda (item) (not (has (item-name item) names))) PEERS) ls))
+        (begin
+          (if (runs? "gate") (write-gate ls) 0)
+          (if (string=? (join ps ",") (join (cur-peers) ",")) "config: the same peers"
+            (begin
+              (vector-set! CUR 0 ps)
+              (log (string-append "field-node: the peers now: " (if (null? ps) "none" (join ps ","))))
+              (if (and (runs? "peer") (vector-ref CUR 1)) (restart-peer) "config: the peers when the node serves")))))))))
+
 ; ── starting and watching the children ──────────────────────────────────
 ; KIDS: part -> (actor started-ms delay-ms); BY: actor -> part
 (define KIDS (hash-map))
@@ -184,6 +269,7 @@
 (define kid (lambda (part) (match (map-get KIDS part) ((some k) k) ((none) (list "" 0u64 0)))))
 (define start (lambda (part)
   (let (k (kid part))
+    (if (and (string=? part "peer") (null? (cur-peers))) "no peers"
     (match (spawn-actor (string-append "inline:" (manifest part)))
       ((err e) (begin (log (string-append "field-node: can't start the " part ": " e)) (later part) e))
       ((ok a)
@@ -193,7 +279,7 @@
           (match (monitor a)
             ((ok x) (log (string-append "field-node: started the " part " " a)))
             ((err e) (log (string-append "field-node: started the " part " " a ", but can't watch it: " e))))
-          a))))))
+          a)))))))
 ; again after its delay: 2 s, doubling to 5 minutes while it ends within a minute of its start
 (define later (lambda (part)
   (let (k (kid part))
@@ -206,12 +292,15 @@
 ; the node first; the peer and the gate once it serves (they reach it as clients and retry anyway)
 (define on-message (lambda (e)
   (let (m (bytes->string (car e)))
+    (if (and (has-prefix m "node config\n") (runs? "node"))
+      (apply-config (substring m 12 (string-len m)))
     (if (and (has-prefix m "node serving ") (runs? "node"))
       (begin
+        (vector-set! CUR 1 true)
         (if (and (runs? "peer") (string=? (list-get (kid "peer") 0) "")) (start "peer") 0)
         (if (and (runs? "gate") (string=? (list-get (kid "gate") 0) "")) (start "gate") 0)
         m)
-      m))))
+      m)))))
 (define on-tick (lambda (t)
   (if (has-prefix t "start ")
     (let (part (substring t 6 (string-len t)))

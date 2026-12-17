@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# tests/test-config — the node's config, peers first (docs/NODE.md 4; src/node/config.wisp,
+# authority.wisp, the entry and the gate), on a scratch daemon:
+#   - the machine itself, pure (tests/config-cases.wisp, interpreted): add, remove, who may, admission
+#     order, malformed steps, the reset point
+#   - three nodes: a (node,peer,gate) follows b through b's gate from its args; c (node,gate) it doesn't
+#     know. a blesses colin admin, ops peers and dep run:app at its first start
+#   - through a's door: colin adds c, and a's peer follows c without a's restart; ops adds a guest key,
+#     which a's gate lets in, then removes it, and it isn't; a stranger's step and dep's (run:app only)
+#     are ignored; removing b (an args peer) stops a following b
+#   - a restarted (its entry stopped and spawned again): the same config, from its file, and the same peers
+#   - --config-reset: the args' peers again (b, not c), and only steps admitted after count; deleting
+#     <dir>/node/config does the same
+#   tests/test-config   (THEATER_REPL; FIELD_NODE=<wasm> tests a package built elsewhere)
+set -u
+. "$(dirname "$0")/lib.sh"
+
+# the machine, pure: the modules and the cases beside each other under the daemon's root
+mkdir -p "$T/root/unit"
+cp "$H/src/node/config.wisp" "$H/src/node/blessings.wisp" "$H/tests/config-cases.wisp" "$T/root/unit/"
+U=$("$TR" -p "$P" new unit)
+"$TR" -p "$P" eval "$U" '(require config-cases "unit/config-cases.wisp")' >/dev/null
+R=$("$TR" -p "$P" eval "$U" '(config-cases)' 2>&1)
+case $R in ok\ *) ok "the machine, pure: $R cases" ;; *) echo "$R"; fail "the machine, pure" ;; esac
+
+NA=$(free); NB=$(free); NC=$(free); GA=$(free); GB=$(free); GC=$(free)
+COLIN=$(pub colin); OPS=$(pub ops); DEP=$(pub dep)
+mkdir -p "$T/root/a/gate" "$T/root/b/gate" "$T/root/c/gate"
+: > "$T/root/a/gate/gate-keys"
+printf 'apeer %s\n' "$(pub apeer)" > "$T/root/b/gate/gate-keys"
+printf 'apeer %s\n' "$(pub apeer)" > "$T/root/c/gate/gate-keys"
+GATE() { echo --gate 127.0.0.1:$1 --gate-key $2 --cert "$CERT" --tls-key "$TLSKEY"; }
+# a: its args follow b; --connect 127.0.0.1 (any port) lets its config add peers there
+AARGS=(--dir a --name a --listen 127.0.0.1:$NA --peer b=tls:localhost:127.0.0.1:$GB:apeer --ca-cert "$T/tls/ca.pem"
+       --connect 127.0.0.1 --bless "$COLIN=admin" --bless "$OPS=peers" --bless "$DEP=run:app" $(GATE $GA agate))
+A=$(spawn a "${AARGS[@]}")
+spawn b --dir b --name b --listen 127.0.0.1:$NB $(GATE $GB bgate) >/dev/null
+spawn c --dir c --name c --listen 127.0.0.1:$NC $(GATE $GC cgate) >/dev/null
+check "the three spawn and listen" both $NA $GA && both $NB $GB && both $NC $GC
+kids() { ev '(list-actors)' | grep -o "\"[0-9a-f-]\{36\}\" \"field-node-$1\"" | cut -d'"' -f2; }
+
+CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" "$NA" "$NB" "$NC" "$GA" "$T/tls/ca.pem" "$GC" "$T/root/a" <<'PY' || fails=$((fails + 1))
+import hashlib, os, socket, ssl, sys, time
+exec(open(os.environ["CLIENT"]).read())
+NA, NB, NC, GA, CA, GC, ADIR = sys.argv[4:11]
+bad = []
+def check(name, cond, info=""):
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  ({info!r})"[:400]))
+    if not cond: bad.append(name)
+def body_of(reply): return reply.split(b"\n", 1)[1].decode()
+def config(): return body_of(req(NA, b"config\n"))
+def step(key, kind, body):
+    text = (f"field 1\nauthor {pub(key)}\nscope node/a/config\nkind {kind}\ntime {int(time.time()*1000)}\n"
+            f"body {len(body.encode())}\n{body}")
+    eid = hashlib.sha256(text.encode()).hexdigest()
+    r = admit(NA, (eid, sign(key, eid), text))
+    assert r == b"ok 64\n" + eid.encode(), r
+    return eid
+def has(port, eid): return req(port, f"get {eid}\n".encode()).startswith(b"ok ")
+def until(f, secs=30):
+    end = time.time() + secs
+    while time.time() < end:
+        if f(): return True
+        time.sleep(0.5)
+    return False
+def reaches(port, scope):
+    e = event("w", scope, f"to a from {scope} {time.time()}")
+    admit(port, e)
+    return until(lambda: has(NA, e[0]))
+def stays(port, scope):
+    e = event("w", scope, f"not to a {time.time()}")
+    admit(port, e)
+    time.sleep(8)
+    return not has(NA, e[0])
+ctx = ssl.create_default_context(cafile=CA)
+def gate_ok(name, key):
+    try:
+        s = socket.create_connection(("127.0.0.1", int(GA)), timeout=10)
+        t = ctx.wrap_socket(s, server_hostname="localhost")
+        t.sendall(b"hello\n")
+        ch = b""
+        while not ch.endswith(b"\n"):
+            d = t.recv(200)
+            if not d: return False
+            ch += d
+        t.sendall(f"auth {name} {sign(key, 'field-gate ' + ch.split()[1].decode())}\n".encode())
+        return t.recv(200) == b"ok\n"
+    except Exception: return False
+
+c0 = config()
+check("before any step: no peer changed", len(c0.splitlines()) == 1 and c0.startswith("after "), c0)
+check("a follows b, from its args", reaches(NB, "x/b1"))
+check("and not c", stays(NC, "x/c0"))
+
+step("colin", "peer.add", f"name c\naddr tls:localhost:127.0.0.1:{GC}\nkey -\n")
+check("colin (admin) adds c", f"peer c tls:localhost:127.0.0.1:{GC} -" in config().splitlines(), config())
+check("and a's peer follows c, without a restart", reaches(NC, "x/c1", ))
+check("and b still", reaches(NB, "x/b2"))
+check("the config is in a's file", open(f"{ADIR}/node/config").read() == config())
+
+GUEST = pub("guest")
+check("a's gate doesn't let guest in (not in gate-keys)", not gate_ok("guest", "guest"))
+step("ops", "peer.add", f"name guest\naddr 127.0.0.1:9\nkey {GUEST}\n")
+check("ops (peers) adds guest with its key, and a's gate lets it in", until(lambda: gate_ok("guest", "guest"), 10))
+check("its config line, for the gate", f"peer guest {GUEST}" in open(f"{ADIR}/gate/config").read().splitlines())
+s1 = step("stranger", "peer.remove", "name c\n")
+s2 = step("dep", "peer.remove", "name c\n")
+c = config()
+check("an unblessed signer's step is ignored", f"ignored {s1} the signer may not change peers" in c, c)
+check("a run:app-only key's step is ignored", f"ignored {s2} the signer may not change peers" in c, c)
+check("and c is still a peer", f"peer c tls:localhost:127.0.0.1:{GC} -" in c.splitlines(), c)
+step("ops", "peer.remove", "name guest\n")
+check("ops removes guest, and a's gate doesn't let it in", until(lambda: not gate_ok("guest", "guest"), 10) and "removed guest" in config().splitlines())
+step("colin", "peer.remove", "name b\n")
+check("colin removes b, an args peer", "removed b" in config().splitlines(), config())
+check("and a follows b no more", stays(NB, "x/b3"))
+check("but c still", reaches(NC, "x/c2"))
+open(os.environ["CLIENT"] + ".config", "w").write(config())
+sys.exit(1 if bad else 0)
+PY
+
+doorconf() { python3 -I -c 'import socket,sys; s=socket.create_connection(("127.0.0.1",int(sys.argv[1]))); s.sendall(b"config\n"); d=b""
+while True:
+    c=s.recv(65536)
+    if not c: break
+    d+=c
+    h,_,b=d.partition(b"\n")
+    if len(b)>=int(h.split()[1]): break
+sys.stdout.write(b.decode())' "$1"; }
+# reach PORT SCOPE / stay PORT SCOPE: an event at that node reaches a (or doesn't, in 8 s)
+flows() { CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" "$NA" "$@" <<'PY'
+import os, sys, time
+exec(open(os.environ["CLIENT"]).read())
+NA, port, scope, want = sys.argv[4:8]
+e = event("w", scope, f"{scope} {time.time()}")
+admit(port, e)
+end = time.time() + (30 if want == "reach" else 8)
+got = False
+while time.time() < end and not got:
+    got = req(NA, f"get {e[0]}\n".encode()).startswith(b"ok "); time.sleep(0.5)
+sys.exit(0 if got == (want == "reach") else 1)
+PY
+}
+restart() { ev "(stop-actor \"$A\")" >/dev/null; waitfree $NA; waitfree $GA; A=$(spawn a "${AARGS[@]}" "$@"); both $NA $GA; }
+
+# a restarted: its config from its file, then caught up from its scope: the same
+restart
+check "restarted, a's config is the same (the file: the door's without its ignored lines)" \
+  bash -c "[ \"\$(grep -v '^ignored ' '$T/client.py.config')\" = \"\$(cat '$T/root/a/node/config')\" ]"
+check "and its door says so" bash -c "doorconf() { $(declare -f doorconf | tail -n +2); }; [ \"\$(doorconf $NA)\" = \"\$(cat '$T/client.py.config')\" ]"
+check "a follows c after the restart" flows $NC x/c3 reach
+check "and not b" flows $NB x/b4 stay
+
+# --config-reset: the args' peers again
+AFTER1=$(head -1 "$T/root/a/node/config")
+restart --config-reset
+C2=$(doorconf $NA)
+check "reset: no peer changed ($C2)" bash -c "[ \$(printf '%s\n' '$C2' | wc -l) = 1 ] && [ '$C2' != '$AFTER1' ] && [ \"\$(head -1 '$T/root/a/node/config')\" = '$C2' ]"
+check "a follows b again" flows $NB x/b5 reach
+check "and not c" flows $NC x/c4 stay
+check "the gate's config is empty" test ! -s "$T/root/a/gate/config"
+
+# started again without the flag: the reset holds (it is in the file); deleting the file resets too
+restart
+check "started again without --config-reset, the reset holds" bash -c "[ \"\$(head -1 '$T/root/a/node/config')\" = '$C2' ]"
+CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" "$NA" "$GC" <<'PY' || fails=$((fails + 1))
+import hashlib, os, sys, time
+exec(open(os.environ["CLIENT"]).read())
+NA, GC = sys.argv[4:6]
+body = f"name c\naddr tls:localhost:127.0.0.1:{GC}\nkey -\n"
+text = f"field 1\nauthor {pub('colin')}\nscope node/a/config\nkind peer.add\ntime {int(time.time()*1000)}\nbody {len(body)}\n{body}"
+eid = hashlib.sha256(text.encode()).hexdigest()
+admit(NA, (eid, sign("colin", eid), text))
+ok_ = f"peer c tls:localhost:127.0.0.1:{GC} -" in req(NA, b"config\n").decode()
+print(("ok   " if ok_ else "FAIL ") + "a step after the reset counts")
+sys.exit(0 if ok_ else 1)
+PY
+check "and a follows c again" flows $NC x/c5 reach
+rm "$T/root/a/node/config"
+NODE=$(kids node | while read -r id; do ev "(actor-manifest \"$id\")" | grep -q "arg dir a/node" && echo "$id"; done | head -1)
+ev "(stop-actor \"$NODE\")" >/dev/null
+waitfree $NA; waitport $NA 60
+check "the file deleted and the node restarted: no peer changed" bash -c "doorconf() { $(declare -f doorconf | tail -n +2); }; [ \"\$(doorconf $NA | wc -l)\" = 1 ]"
+check "and a follows b, its args" flows $NB x/b6 reach
+check "and not c" flows $NC x/c6 stay
+finish

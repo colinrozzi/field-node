@@ -18,13 +18,29 @@
 ;   (node-blessings-text store)        its state as blessings-text, then "ignored <id> <why>\n" for
 ;                                      each step that didn't count: the door's `blessings`
 ; The steps are the events in node/<store>/blessings in the order this node admitted them (its scope
-; index, which is in seen order). Nothing refuses an event by them yet: the rule is a reading
-; (blessings-valid?), which the config and the runner take up (NODE.md 4, 6).
+; index, which is in seen order). Nothing refuses an event by them: the rule is a reading
+; (blessings-valid?), which the config takes up (NODE.md 4) and the runner will (NODE.md 6).
+;
+; The config (config.wisp, NODE.md 4), peers first:
+;   (node-config-start store parent reset)  at every start, after node-authority-start: reads
+;                                      <dir>/config, the config the node ran last, and sends it to
+;                                      the entry (parent) at once; then catches up from the scope
+;                                      (node-config-refresh). With no file, or reset true (arg
+;                                      config-reset), the config is the site's again: only steps
+;                                      admitted after the scope index's end now count
+;   (node-config-refresh)              folds the steps again; when the config changed, writes it to
+;                                      <dir>/config and sends "node config\n<config-text>" to the
+;                                      entry, which applies it (src/entry.wisp) -> the config's text
+;   (node-config-admitted? store text) is text (an event just admitted) a step in node/<store>/config?
+;   (node-config-door-text)            the config as config-text, then "ignored <id> <why>\n" for
+;                                      each step after the reset that didn't count: the door's `config`
 (module authority
-  (provide node-authority-start node-key-check node-blessings node-blessings-text)
+  (provide node-authority-start node-key-check node-blessings node-blessings-text
+           node-config-start node-config-refresh node-config-admitted? node-config-door-text)
   (require paths "common/paths.wisp")
   (require store "./store.wisp")
   (require blessings "./blessings.wisp")
+  (require config "./config.wisp")
   (require list "std/list.wisp")
 
   (define read-or (lambda (path dflt) (match (fs-read-text path) ((ok t) t) ((err e) dflt))))
@@ -82,4 +98,66 @@
     (let (r (node-blessings store))
       (fold (lambda (acc j) (if (string=? (list-get j 1) "") acc (string-append acc "ignored " (car j) " " (list-get j 1) "\n")))
             (blessings-text (car r)) (list-get r 1))))))
+
+  ; ── the config (NODE.md 4) ──────────────────────────────────────────────
+  (define config-scope (lambda (store) (string-append "node/" store "/config")))
+  (define num->str (lambda (n)
+    (if (< n 10) (substring "0123456789" n (+ n 1)) (string-append (num->str (/ n 10)) (num->str (- n (* 10 (/ n 10))))))))
+  (define digits-from (lambda (s i acc)
+    (if (= i (string-len s)) acc (digits-from s (+ i 1) (+ (* acc 10) (- (s32 (string-ref s i)) 48))))))
+  ; the blessings' and the config's steps merged in admission order, each (id author kind body which
+  ; seq), and the scope index's end -> (list steps end)
+  (define merged-from (lambda (store after acc)
+    (let (p (field-scope (list (blessings-scope store) (config-scope store)) after "" 256))
+      (let (acc2 (fold (lambda (acc e)
+                         (let (ev (field-get (scope-entry.id e)))
+                           (if (bad? ev) acc
+                             (let (which (if (string=? (event-scope ev) (blessings-scope store)) "blessings"
+                                           (if (string=? (event-scope ev) (config-scope store)) "config" "")))
+                               (if (string=? which "") acc
+                                 (list-push acc (list (event-id ev) (event-author ev) (event-kind ev) (event-body ev)
+                                                      which (scope-entry.n e))))))))
+                       acc (scope-page.entries p)))
+        (if (scope-page.more p) (merged-from store (scope-page.cursor p) acc2)
+          (list acc2 (digits-from (scope-page.cursor p) 0 0)))))))
+  ; 0 the entry, 1 the store, 2 the text the entry was sent last, 3 after (-1: not started)
+  (define CFG (vector "" "" "" -1))
+  (define send-config (lambda (text)
+    (if (string=? text (vector-ref CFG 2)) "same"
+      (begin (vector-set! CFG 2 text)
+             (msg-send (vector-ref CFG 0) (string-append "node config\n" text))
+             "sent"))))
+  (define config-now (lambda ()
+    (let (store (vector-ref CFG 1))
+      (config-fold (field-node-key store) (car (merged-from store "" (list))) (vector-ref CFG 3)))))
+  (define node-config-refresh (lambda ()
+    (if (< (vector-ref CFG 3) 0) ""
+      (let (text (config-text (car (config-now)) (vector-ref CFG 3)))
+        (begin
+          (if (string=? text (read-or (fpath "config") "")) 0
+            (begin (fs-write-durable (fpath "config") text)
+                   (log (string-append "field-node: config now " (substring text 0 (if (< 400 (string-len text)) 400 (string-len text)))))))
+          (send-config text)
+          text)))))
+  (define node-config-start (lambda (store parent reset)
+    (let (had (read-or (fpath "config") ""))
+      (begin
+        (vector-set! CFG 0 parent)
+        (vector-set! CFG 1 store)
+        (if (and (not reset) (<= 0 (config-after had)))
+          (begin (vector-set! CFG 3 (config-after had)) (send-config had))
+          (let (end (list-get (merged-from store "" (list)) 1))
+            (begin
+              (vector-set! CFG 3 end)
+              (log (string-append "field-node: config: the site's peers, " (if reset "reset (arg config-reset)" "no config file")
+                                  "; steps count from scope index entry " (num->str (+ end 1)))))))
+        (node-config-refresh)))))
+  (define node-config-admitted? (lambda (store text)
+    (<= 0 (string-index text (string-append "\nscope " (config-scope store) "\n") 0))))
+  (define node-config-door-text (lambda ()
+    (if (< (vector-ref CFG 3) 0) "error: the config hasn't started"
+      (if (string=? (field-node-key (vector-ref CFG 1)) "") "error: the node has no key"
+        (let (r (config-now))
+          (fold (lambda (acc j) (if (string=? (list-get j 1) "") acc (string-append acc "ignored " (car j) " " (list-get j 1) "\n")))
+                (config-text (car r) (vector-ref CFG 3)) (list-get r 2)))))))
 )

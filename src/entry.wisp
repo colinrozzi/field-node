@@ -23,6 +23,8 @@
 ;   arg public <addr|->      the node's read-only door for the scopes in <dir>/node/public-scopes
 ;                            (127.0.0.1:<port>, or - for none; host 0348)
 ;   arg reader <addr|->      the node's read-only door for every scope but private/ (the same)
+;   arg bless <list|->       the keys the node blesses at its first start: <key>=<kind>+<kind>,...
+;                            (kinds peers, fields, run:NAME, admin; docs/NODE.md 3), or - for none
 ; with peer:
 ;   arg peers <list>         name=addr,...: addr host:port, or tls:<sni>:<host>:<port>:<key> through
 ;                            that node's gate, <key> the key this peer answers its challenge with
@@ -81,6 +83,7 @@
 (define READER (if (runs? "node") (read-door "reader") "-"))
 (if (and (not (string=? PUBLIC "-")) (string=? PUBLIC READER)) (error "arg public and arg reader: one address each") 0)
 (define DOORS (fold (lambda (acc a) (if (string=? a "-") acc (list-push acc a))) (list LISTEN) (list PUBLIC READER)))
+(define BLESS (if (runs? "node") (site "bless") "-"))
 (define PEERS (if (runs? "peer") (commas (site "peers")) (list)))
 ; a peer's addr: host:port, or tls:<sni>:<host>:<port>:<key> -> (connect-address key-or-"")
 (define peer-addr (lambda (item)
@@ -130,7 +133,7 @@
     (string-append
       (head "node" "node/start.wisp"
         (list (list "store" NAME) (list "dir" dir) (list "listen" LISTEN) (list "package" PACKAGE)
-              (list "public" PUBLIC) (list "reader" READER)))
+              (list "public" PUBLIC) (list "reader" READER) (list "bless" BLESS)))
       "[[handler]]\ntype = \"message-server\"\nsenders = [\"children\"]\n"
       "[[handler]]\ntype = \"runtime\"\n"
       "[[handler]]\ntype = \"tcp\"\nallowed_listen = " (quoted DOORS) "\nallowed_connect = []\n"

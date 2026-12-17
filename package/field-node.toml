@@ -19,6 +19,7 @@
 #   @LISTEN@    the node's door, loopback
 #   @PUBLIC@    the node's read-only door for the scopes in @DIR@/node/public-scopes, or - (0.2.0)
 #   @READER@    the node's read-only door for every scope but private/, or - (0.2.0)
+#   @BLESS@     the keys the node blesses at its first start, <key>=<kind>+<kind>,..., or - (0.3.0)
 #   @READ_DOORS@ those two addresses again in allowed_listen, the - ones left out
 #   @PEERS@     name=addr,... (peer): addr host:port or tls:<sni>:<host>:<port>:<key>
 #   @REMOTES@   each peer's host:port (peer): several as a", "b inside the one quoted string
@@ -36,7 +37,7 @@
 name = "field-node"
 version = "0.2.2"
 package = "@PACKAGE@"
-initial_state = "start entry.wisp\narg root @STATE@\narg dir @DIR@\narg package @PACKAGE@\narg parts @PARTS@\narg name @NAME@\narg listen @LISTEN@\narg public @PUBLIC@\narg reader @READER@\narg peers @PEERS@\narg ca-cert @CA_CERT@\narg gate @GATE@\narg gate-key @GATE_KEY@\narg cert @CERT@\narg tls-key @TLSKEY@"
+initial_state = "start entry.wisp\narg root @STATE@\narg dir @DIR@\narg package @PACKAGE@\narg parts @PARTS@\narg name @NAME@\narg listen @LISTEN@\narg public @PUBLIC@\narg reader @READER@\narg bless @BLESS@\narg peers @PEERS@\narg ca-cert @CA_CERT@\narg gate @GATE@\narg gate-key @GATE_KEY@\narg cert @CERT@\narg tls-key @TLSKEY@"
 
 [[handler]]
 type = "self"

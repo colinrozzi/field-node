@@ -10,17 +10,18 @@ decision (a)); the tests fetch them at that commit.
 | field-node | from field | changed |
 |---|---|---|
 | `src/common/paths.wisp` | `paths.wisp` | nothing |
-| `src/node/store.wisp`, `eventmodel.wisp`, `idmodel.wisp` | the same | the require paths only |
+| `src/node/store.wisp`, `eventmodel.wisp`, `idmodel.wisp` | the same | the require paths; the store's `field-own` and `field-node-key` (the node's own events in `node/<name>/`) |
 | `src/node/server.wisp` | `server.wisp` | package-only: the file mode (`field-node-serve`, the door's manifest file) and the node on TCP itself (`field-serve`, `field-connection`, `field-data`, the conn files, `watchers`) removed; the door's inline manifest denies every path and the runtime |
 | `src/node/subscribe.wisp` | `subscribe.wisp` | package-only: the forwarder's file mode removed; its inline manifest denies every path and the runtime |
 | `src/node/door.wisp` | `door.wisp` | its node and address from start args only (no `door.conf`); a put-blob over MAX-BLOB says `the blob is too large` (SPEC-node 8.10) |
 | `src/node/forwarder.wisp` | `forwarder.wisp` | nothing |
-| `src/node/start.wisp` | `node.wisp` | links to the entry and tells it once it serves |
+| `src/node/start.wisp` | `node.wisp` | links to the entry and tells it once it serves; publishes the node key and the bootstrap's blessings (authority.wisp) |
 | `src/peer/peer.wisp` | `peer.wisp` | the require paths only |
 | `src/peer/start.wisp` | `peer-package.wisp` | any number of remotes (field's: one), each both ways (`<name>`, `<name>-push`); links to the entry |
 | `src/gate/gate.wisp` | `gate.wisp` | the require paths; caps on clients per source and in all (0342) |
 | `src/gate/start.wisp` | `gate-package.wisp` | links to the entry |
 | `src/entry.wisp` | (new) | the entry actor |
+| `src/node/blessings.wisp`, `authority.wisp` | (new) | the node key and the blessings machine (docs/NODE.md 3) |
 
 Requires of `common/paths.wisp` are from the package root: the bundler's `--compile` resolves
 `./x.wisp` beside a file but not `../x.wisp` (wisp v0.1.87).

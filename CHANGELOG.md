@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+The config as a state machine, peers first (ticket 0362, docs/NODE.md 4, step 2).
+
+- `src/node/config.wisp`: the machine, pure: `peer.add` (`name`, `addr`, `key`) and `peer.remove`
+  (`name`) in `node/<name>/config`, valid when the signer may change `peers` (the node key, `peers`,
+  `admin`) as the blessings stood when the node admitted it; others kept as ignored, with why.
+- The node applies the newest config at runtime: it writes it to `<dir>/node/config`, tells the
+  entry, and the entry restarts the peer child with the site's peers and the config's over them
+  (the peer's grants are in its manifest, so not live), and writes `<dir>/gate/config`, which the
+  gate reads over `gate-keys`.
+- A start reads the file first, then catches up from the scope. No file, or the new site value
+  `config-reset` (`--config-reset`), returns to the site's peers, counting only later steps.
+- New site value `connect` (`--connect ADDR`, repeatable, peer): more addresses the entry may reach,
+  for peers the config adds. A config peer outside the entry's grant is left out, with a log line.
+- The door's `config` answers the machine (its own door only).
+- A host's manifest needs `arg config-reset` and, with a peer, `arg connect` now: write it again
+  with `bin/field-node-manifest`.
+- tests/test-config: the machine's cases, pure; add, remove, an unblessed signer, a run:NAME-only
+  key, a restart, a reset (the flag and the file).
+
 The node key and the blessings machine (ticket 0361, docs/NODE.md 3, step 1). Nothing uses them yet.
 
 - At its first start the node publishes its key (the one its seen chain is signed with) as an event

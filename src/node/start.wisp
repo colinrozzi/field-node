@@ -9,6 +9,9 @@
 ;   arg public <host:port|-> its read-only door for the scopes in <dir>/public-scopes (loopback)
 ;   arg reader <host:port|-> its read-only door for every scope but private/ (loopback)
 ;   arg bless <list|->       the keys blessed at the first start, <key>=<kind>+<kind>,... (authority.wisp)
+;   arg config-reset <0|1>   1: the config is the site's again, counting only steps admitted from now
+; Before it says it serves, it sends the entry its config ("node config ...", authority.wisp), and
+; again each time a step changes it.
 ; Its doors and forwarders are its own children, spawned from inline manifests (server.wisp).
 (require paths "common/paths.wisp")
 (match (field-dir-set! (start-arg "dir")) ((ok d) d) ((err e) (error (string-append "arg dir: " e))))
@@ -29,7 +32,9 @@
     (match (node-authority-start (start-arg "store") (start-arg "bless"))
       ((err e) (begin (log (string-append "field-node: the node's authority: " e)) (error (string-append "the node's authority: " e))))
       ((ok k)
-        (match (field-read-doors (start-arg "public") (start-arg "reader") (start-arg "package") "node")
-          ((ok x) (msg-send PARENT (string-append "node serving " door)))
-          ((err e) (error (string-append "the node can't serve its read doors: " e)))))))
+        (begin
+          (node-config-start (start-arg "store") PARENT (string=? (start-arg "config-reset") "1"))
+          (match (field-read-doors (start-arg "public") (start-arg "reader") (start-arg "package") "node")
+            ((ok x) (msg-send PARENT (string-append "node serving " door)))
+            ((err e) (error (string-append "the node can't serve its read doors: " e))))))))
   ((err e) (error (string-append "the node can't serve: " e))))

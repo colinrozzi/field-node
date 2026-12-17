@@ -1,8 +1,8 @@
 # NODE.md: what a node is (draft)
 
 A design draft, from colin and tova's conversation of 12-15/16 (refs `server2-rethink`, and the
-messages 4d6cb53d to ace38d8e in chat/main). Section 3 is built (ticket 0361); the
-rest is a proposal to mark up.
+messages 4d6cb53d to ace38d8e in chat/main). Section 3 is built (ticket 0361), and section 4's
+peers (ticket 0362); the rest is a proposal to mark up.
 
 ## 1. Why
 
@@ -121,6 +121,26 @@ source.
 
 **Recovery.** A bad config must never lock the owner out. The console, the file and ssh stay the
 way back: on the box, you can always sign with the node key.
+
+**Built: peers** (ticket 0362): `src/node/config.wisp` (the machine, pure) and `authority.wisp` (the
+node's side); the README's "The config: peers" says how to run it. Steps `peer.add` (`name`, `addr`,
+`key`) and `peer.remove` (`name`), kind `peers`, judged with the blessings in one admission order.
+The config overrides the site's peers (`--peer`, `gate-keys`) name by name, so the bootstrap is the
+args as they are, with no change for an existing host; deleting `<dir>/node/config`, or a start with
+`--config-reset`, returns to them, counting only steps admitted after. `fields` and the runner's apps
+are later steps in the same scope.
+
+**Learned building it.**
+- The peer's grants (tcp connects, keys) are in its manifest, fixed at spawn and narrowed against
+  the entry's, which the host wrote. So a new set of peers restarts the peer child (the node and the
+  gate run on), and a peer the config adds can only be at an address the host's manifest already
+  lets the entry reach (`--connect`). A config can't widen what the node may do; the host's file
+  stays the bound, as the runner's grants will be.
+- A `tls:` peer answers the remote gate with a key from this node's key handler. The config doesn't
+  name that key (a `peers` signer could otherwise hand the peer child the node key itself): the node
+  answers with its one peer key, the first `tls:` `--peer`'s.
+- The config is read from the scope index on each `peer.*` admit, blessings and config steps merged
+  in seen order by one `field-scope` over both scopes. Fine for tens of steps, as the blessings.
 
 ## 5. Fields and membership
 

@@ -10,7 +10,8 @@
 ;   gate -> "challenge <nonce>\n"
 ;   node -> "auth <name> <sig>\n"   sig = (sign <its key> "field-gate <nonce>")
 ;   gate -> "ok\n", and from then on it is the store's protocol
-; <name> must be a line "<name> <public key hex>" in field/gate-keys; anything
+; <name> must be a line "<name> <public key hex>" in field/gate-keys (or the config's, field/config,
+; over it: known-key below); anything
 ; else gets the connection closed. The nonce is a hash of a signature by this
 ; node's own key over the time and the connection id, so nobody can guess it.
 ;
@@ -49,8 +50,20 @@
     (if (null? ls) ""
       (let (w (words (car ls)))
         (if (and (= (length w) 2) (string=? (list-get w 0) name)) (list-get w 1) (key-of name (cdr ls)))))))
+  ; the node's config over gate-keys (docs/NODE.md 4): field/config, which the entry writes from it,
+  ; "peer <name> <key>" a peer let in with that key, "removed <name>" one not let in, whatever
+  ; gate-keys says; a name it doesn't mention is gate-keys'. Both read on each auth, so a change
+  ; counts from the next connection
+  (define in-config (lambda (name ls)
+    (if (null? ls) "none"
+      (let (w (words (car ls)))
+        (if (and (= (length w) 3) (string=? (list-get w 0) "peer") (string=? (list-get w 1) name)) (list-get w 2)
+          (if (and (= (length w) 2) (string=? (list-get w 0) "removed") (string=? (list-get w 1) name)) ""
+            (in-config name (cdr ls))))))))
   (define known-key (lambda (name)
-    (key-of name (lines (match (fs-read-text (fpath "gate-keys")) ((ok t) t) ((err e) ""))))))
+    (let (c (in-config name (lines (match (fs-read-text (fpath "config")) ((ok t) t) ((err e) "")))))
+      (if (string=? c "none") (key-of name (lines (match (fs-read-text (fpath "gate-keys")) ((ok t) t) ((err e) ""))))
+        c))))
 
   (define nonce-for (lambda (me cid)
     (match (sign me (string-append "field-gate nonce " (string-append (u64->string (now)) cid)))

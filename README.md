@@ -56,6 +56,8 @@ release-0.1 is frozen; this is the new implementation.
 | `--bless KEY=KINDS` (`bless`) | a key the node blesses at its first start, `KINDS` joined by `+` (`peers`, `fields`, `run:NAME`, `admin`), repeatable; as the arg, `<key>=<kind>+...,...`; omitted (`-`): none. Read at the first start only (below) | node |
 | `--peer NAME=ADDR` (`peers`) | each node to follow, both ways: `host:port`, or `tls:<sni>:<host>:<port>:<key>` through its gate, `<key>` the key the peer answers that gate's challenge with (made on first start; its public half in `<dir>/peer/<key>.pub`) | peer |
 | `--ca-cert` (`ca-cert`) | the CA the gates' certificates are checked against; omitted: the web roots | peer |
+| `--connect ADDR` (`connect`) | more addresses the entry may reach, for peers the node's config adds: `host:port`, or a host alone for any port; repeatable; omitted (`-`): only the `--peer` ones (below) | peer |
+| `--config-reset` (`config-reset`, `1`; else `0`) | the node's config is the site's again, counting only steps admitted from this start on (below); a flag, to drop once the config is right | node |
 | `--gate` (`gate`) | the gate's public address | gate |
 | `--gate-key` (`gate-key`) | the gate's key, which signs only its nonces | gate |
 | `--cert`, `--tls-key` (`cert`, `tls-key`) | the server certificate and key; theater requires a child's to be its spawner's | gate |
@@ -125,6 +127,50 @@ nothing is backdated past a revoke. The node's door answers `blessings` with the
 <key>`, a line `<key> <kind>...` a blessed key, `retired <key>`, and `ignored <id> <why>` for each
 step that didn't count. Nothing refuses an event by the blessings yet; config and the runner will.
 
+## The config: peers (0.3.0, docs/NODE.md 4)
+
+The node's config is a state machine in `node/<name>/config`, judged as the blessings are, in one
+admission order with them (`src/node/config.wisp`, pure; `authority.wisp`, the node's side). Peers
+first:
+
+```
+peer.add     name <name>, addr <addr>, key <hex|->   follow <name> at <addr>; let it in at the gate with <key>
+peer.remove  name <name>                             follow it no more, nor let it in
+```
+
+`<addr>` is `host:port`, or `tls:<sni>:<host>:<port>` through that node's gate, answering its
+challenge with this node's peer key (the key of the first `tls:` `--peer`). `<key>` is the key that
+node's own peer proves itself with at this node's gate, or `-` (not let in). A step counts only if
+its signer may change `peers` when the node admits it: the node key, a key blessed `peers`, or
+`admin`. One that doesn't is kept as ignored, with why; a `run:NAME` key can't change peers.
+
+The config overrides the site's peers name by name: before any step the node runs its `--peer`s
+and `gate-keys`; `peer.add` adds or replaces one name (outbound and at the gate), `peer.remove` drops
+one, a `--peer` too. The node applies the newest config at runtime:
+
+- It folds the steps on each admit to `node/<name>/config`, writes the result to `<dir>/node/config`,
+  and sends it to the entry.
+- The entry restarts the peer child with the new set of remotes. The peer child's connects and keys
+  are fixed in its manifest and narrowed against the entry's, so this is a restart of the peer
+  child, not a live change; the node and the gate run on.
+- A peer outside the entry's own grant is left out, and the log says why: an address that isn't a
+  `--peer`'s or a `--connect`'s, or a `tls:` peer on a node with no `tls:` `--peer` (no peer key).
+  So a host that wants its config to add peers gives `--connect` (a host alone covers any port).
+- The entry writes the gate's part to `<dir>/gate/config` (`peer <name> <key>`, `removed <name>`),
+  which the gate reads over `gate-keys` on each connection.
+
+**It persists.** `<dir>/node/config` is the config the node ran last: `after <n>`, then `peer <name>
+<addr> <key>` and `removed <name>` lines. A start sends it to the entry first, then catches up from
+the scope. Only steps admitted after entry `<n>` of the scope index count.
+
+**Bootstrap and recovery.** With no file (a new node, or one before 0.3.0), the config is the site's,
+and only steps admitted from then on count. So deleting the file, or starting with `--config-reset`,
+returns the node to its `--peer`s and `gate-keys`: a bad config can't lock the owner out. The reset
+holds after the flag is dropped (it is in the file).
+
+The node's door answers `config` (its own door only, as `blessings`): the file's lines, then
+`ignored <id> <why>` for each step after the reset that didn't count.
+
 ## Grants
 
 colin's rule: an actor grants only what it holds. So the entry's manifest holds the **union** of its
@@ -135,10 +181,10 @@ child without a block keeps its spawner's grant:
 
 | | filesystem (read and write) | tcp | keys | other |
 |---|---|---|---|---|
-| **entry** | `<dir>` | listen: the doors, the gate; connect: the door, each remote gate; server TLS (the cert), client TLS (verified) | the node's, the gate's, the peer's | runtime: children only; process: `df`; random; lifecycle; messages from its children |
+| **entry** | `<dir>` | listen: the doors, the gate; connect: the door, each remote gate, the `--connect` addresses; server TLS (the cert), client TLS (verified) | the node's, the gate's, the peer's | runtime: children only; process: `df`; random; lifecycle; messages from its children |
 | **node** | `<dir>/node` | listen: its doors' addresses | its own | runtime: children only (its doors and forwarders); process: `df` (before keeping a blob); random (its doors' tokens) |
 | **door**, **read-only doors**, **forwarders** (the node's children) | none | listen: that door's address | none | no runtime, no process |
-| **peer** | `<dir>/peer` | connect: the door and each remote gate; client TLS, certificates verified | the keys in its `tls:` addresses | no runtime, no process, no listen |
+| **peer** | `<dir>/peer` | connect: the door and each remote gate (the peers now: the site's, with the config over them); client TLS, certificates verified | the keys in its `tls:` addresses | no runtime, no process, no listen |
 | **gate** | read `<dir>/gate`, write only `<dir>/gate/gate` | listen: its public address with TLS; connect: the door | its own | no runtime, no process |
 
 **The gate's caps** (ticket 0342): at most 256 clients at once, and 8 from one source host; a
@@ -180,6 +226,7 @@ nix develop -c tests/test-entry          # the entry, its children, their grants
 nix develop -c tests/test-gate-caps      # the gate's caps per source and in all (0342)
 nix develop -c tests/test-read-doors     # the read-only doors: what each serves, blobs, no writes, bounds
 nix develop -c tests/test-blessings      # the node key and the blessings machine: its cases, and a node's
+nix develop -c tests/test-config         # the config, peers: its cases; add, remove, who may, a restart, a reset
 nix develop -c tests/test-interop        # beside field's frozen node (its release packages): both ways, each gate
 nix develop -c tests/test-reproducible   # two builds, the same bytes
 ```
@@ -192,7 +239,7 @@ nix develop -c tests/test-reproducible   # two builds, the same bytes
 ```
 src/entry.wisp       the entry actor: site values, the children's manifests, restarts
 src/node/            the node: start.wisp, server (requests), store (compiled), door, subscribe,
-                     forwarder, eventmodel, idmodel
+                     forwarder, eventmodel, idmodel; authority, blessings and config (NODE.md 3, 4)
 src/peer/            the peer: start.wisp (any number of remotes), peer.wisp
 src/gate/            the gate: start.wisp, gate.wisp
 src/common/          paths.wisp (each part's directory)

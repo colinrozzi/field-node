@@ -20,9 +20,13 @@
 #   @PUBLIC@    the node's read-only door for the scopes in @DIR@/node/public-scopes, or - (0.2.0)
 #   @READER@    the node's read-only door for every scope but private/, or - (0.2.0)
 #   @BLESS@     the keys the node blesses at its first start, <key>=<kind>+<kind>,..., or - (0.3.0)
+#   @CONFIG_RESET@  1: the node's config is the site's again (docs/NODE.md 4), else 0 (0.3.0)
 #   @READ_DOORS@ those two addresses again in allowed_listen, the - ones left out
 #   @PEERS@     name=addr,... (peer): addr host:port or tls:<sni>:<host>:<port>:<key>
-#   @REMOTES@   each peer's host:port (peer): several as a", "b inside the one quoted string
+#   @REMOTES@   each peer's host:port, and each @CONNECT@ address (peer): several as a", "b inside
+#               the one quoted string
+#   @CONNECT@   more addresses the entry may reach, for peers the node's config adds: host:port or
+#               host (any port), comma-separated, or - (peer; 0.3.0)
 #   @PEER_KEYS@ the <key> of each tls: peer, the same way (peer)
 #   @CA_CERT@   the CA the remote gates' certificates are checked against (peer); without one (the
 #               web roots, as for a public certificate) arg ca-cert is - and ca_cert is dropped
@@ -37,7 +41,7 @@
 name = "field-node"
 version = "0.2.2"
 package = "@PACKAGE@"
-initial_state = "start entry.wisp\narg root @STATE@\narg dir @DIR@\narg package @PACKAGE@\narg parts @PARTS@\narg name @NAME@\narg listen @LISTEN@\narg public @PUBLIC@\narg reader @READER@\narg bless @BLESS@\narg peers @PEERS@\narg ca-cert @CA_CERT@\narg gate @GATE@\narg gate-key @GATE_KEY@\narg cert @CERT@\narg tls-key @TLSKEY@"
+initial_state = "start entry.wisp\narg root @STATE@\narg dir @DIR@\narg package @PACKAGE@\narg parts @PARTS@\narg name @NAME@\narg listen @LISTEN@\narg public @PUBLIC@\narg reader @READER@\narg bless @BLESS@\narg config-reset @CONFIG_RESET@\narg peers @PEERS@\narg ca-cert @CA_CERT@\narg connect @CONNECT@\narg gate @GATE@\narg gate-key @GATE_KEY@\narg cert @CERT@\narg tls-key @TLSKEY@"
 
 [[handler]]
 type = "self"
@@ -67,7 +71,7 @@ type = "runtime"
 type = "tcp"
 # the node's doors (loopback: its own, and the read-only ones) and the gate (public)
 allowed_listen = ["@LISTEN@", "@READ_DOORS@", "@GATE@"]
-# the gate and the peer to the node; the peer to each remote's gate
+# the gate and the peer to the node; the peer to each remote's gate, and to the @CONNECT@ addresses
 allowed_connect = ["@LISTEN@", "@REMOTES@"]
 # the gate upgrades each connection itself (gate.wisp), the peer each dial (peer.wisp), so theater
 # mustn't handshake first; the peer verifies the gates' certificates, never skip_verify

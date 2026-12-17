@@ -39,6 +39,10 @@
 ;                                         "node <key>\n", "<key> <kind>...\n" a blessed key,
 ;                                         "retired <key>\n", "ignored <id> <why>\n" a step
 ;                                         that didn't count. The node's own door only
+;   config                             -> the config machine now (config.wisp, NODE.md 4):
+;                                         "after <n>\n", "peer <name> <addr> <key>\n" a peer
+;                                         added, "removed <name>\n", "ignored <id> <why>\n" a
+;                                         step that didn't count. The node's own door only
 ;   watch                              -> the head now; then, unasked, one more
 ;                                         "ok" reply holding the new head each
 ;                                         time this store sees a new event
@@ -54,7 +58,7 @@
   (require paths "common/paths.wisp")   ; the store's directory (0268): fpath, field-dir
   (require store "./store.wisp")
   (require subscribe "./subscribe.wisp")   ; sub: live pushes through forwarders (0275), opt-in
-  (require authority "./authority.wisp")   ; the node key and its blessings (docs/NODE.md 3)
+  (require authority "./authority.wisp")   ; the node key, its blessings and its config (docs/NODE.md 3, 4)
 
   (define MAX-REQUEST 20000)
   ; 2 MB: a put costs the daemon some 270x its size in memory today (each byte a
@@ -250,7 +254,10 @@
         (if (= (string-len r) 64)
           (let (after (field-seen-head))
             (begin
-              (if (string=? after before) "known" (field-sub-notify after))
+              (if (string=? after before) "known"
+                (begin (field-sub-notify after)
+                       ; a config step: the node applies the newest config (authority.wisp)
+                       (if (node-config-admitted? store text) (node-config-refresh) "")))
               (ok-reply r)))
           (err-reply r))))))
 
@@ -271,7 +278,9 @@
               (if (< (length w) 2) (err-reply "has-blob wants <sha256>") (ok-reply (num->str (field-blob-exists (list-get w 1)))))
             (if (string=? verb "blessings")
               (let (t (node-blessings-text (vector-ref STORE 0))) (if (has-prefix t "error: ") (err-reply t) (ok-reply t)))
-              (err-reply "unknown request"))))))))))))))
+            (if (string=? verb "config")
+              (let (t (node-config-door-text)) (if (has-prefix t "error: ") (err-reply t) (ok-reply t)))
+              (err-reply "unknown request")))))))))))))))
 
   ; ── the read-only doors (host 0348, lux) ──────────────────────────────
   ; Two more doors beside the node's own, each on a loopback address of its own, with no auth and no

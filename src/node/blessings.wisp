@@ -5,11 +5,14 @@
 ; The machine is the events in scope node/<name>/blessings, in the order this node admitted them
 ; (its seen chain), each signed (the store checked the signature at admit):
 ;   kind node.bless    body "key <hex>\nkinds <kind>...\n"    the key may make changes of these kinds
-;   kind node.revoke   body "key <hex>\n" [+ "kinds <kind>...\n"]  it may not any more; with no kinds,
-;                                                              none, and it is retired (below)
+;   kind node.revoke   body "key <hex>\nkinds <kind>...\n"  it may not any more; "kinds all": none,
+;                                                              and it is retired (below), for good
 ;   kind node.rotate   body "key <hex>\nnew <hex>\n"          signed by <key> itself: its blessings
-;                                                              move to <new>, and <key> is retired
-; A body's headers are "<name> <value>" lines up to the first empty line, as field's other machines.
+;                                                              move to <new>, which may hold none yet,
+;                                                              and <key> is retired
+; A body's headers are "<name> <value>" lines up to the first empty line, as field's other machines;
+; of two lines with one name, the first counts. A revoke must name its kinds, or all: retiring can't be
+; undone, so a step with none, or with one that isn't a kind, is ignored rather than read as all.
 ; The kinds: peers, fields, run:NAME (the app NAME's code only, not its grants) and admin (everything,
 ; manifests and grants included, and bless and revoke). Nothing is protected from the node key or
 ; from an admin key (colin 084c87a0).
@@ -18,7 +21,7 @@
 ; key or an admin key, rotate from the key itself while it holds a blessing. Admission order decides,
 ; never an event's claimed time, so nothing can be backdated past a revoke: a step is judged against
 ; the state the steps admitted before it left. A step that doesn't count is kept as ignored, with why.
-; A retired key (revoked of everything, or rotated away) is never blessed again.
+; A retired key (revoked with "kinds all", or rotated away) is never blessed again.
 ;
 ;   (blessings-new node-key)              -> a state: no key blessed but the node's own
 ;   (blessings-step st step)              -> (list st2 why): one step, why "" when it counted
@@ -107,6 +110,8 @@
     (let (ks (nonempty (split (hdr body "kinds") " ")))
       (let (bad (first-bad blessing-kind? ks))
         (list ks (if (string=? bad "") "" (string-append "no kind " bad)))))))
+  ; "kinds all", alone
+  (define equal-all? (lambda (ks) (and (= (list-len ks) 1) (string=? (car ks) "all"))))
   (define may-bless (lambda (st author)
     (or (string=? author (node-of st)) (in? "admin" (blessings-kinds st author)))))
   (define bless (lambda (st author body)
@@ -125,9 +130,10 @@
         (if (not (may-bless st author)) (ignored st "the signer may not revoke (the node key or admin)")
         (if (not (key? key)) (ignored st "key is not 64 hex")
         (if (string=? key (node-of st)) (ignored st "the node key can't be revoked")
+        (if (equal-all? (car kw)) (counted (retire st key))
         (if (not (string=? (list-get kw 1) "")) (ignored st (list-get kw 1))
-        (if (null? (car kw)) (counted (retire st key))
-          (counted (set-kinds st key (without (blessings-kinds st key) (car kw)))))))))))))
+        (if (null? (car kw)) (ignored st "no kinds (name them, or all)")
+          (counted (set-kinds st key (without (blessings-kinds st key) (car kw))))))))))))))
   (define rotate (lambda (st author body)
     (let (key (hdr body "key"))
       (let (new (hdr body "new"))
@@ -136,8 +142,8 @@
         (if (not (key? new)) (ignored st "new is not 64 hex")
         (if (or (string=? new key) (string=? new (node-of st))) (ignored st "new is the key itself or the node key")
         (if (blessings-retired? st new) (ignored st "new is retired")
-          (let (ks (blessings-kinds st key))
-            (counted (set-kinds (retire st key) new (union (blessings-kinds st new) ks)))))))))))))
+        (if (not (null? (blessings-kinds st new))) (ignored st "new holds a blessing already")
+          (counted (set-kinds (retire st key) new (blessings-kinds st key)))))))))))))
   (define blessings-step (lambda (st step)
     (let (author (list-get step 1))
       (let (kind (list-get step 2))

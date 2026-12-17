@@ -269,7 +269,8 @@
               (match (field-blob-get (list-get w 1)) ((ok b) (ok-reply b)) ((err e) (err-reply e))))
             (if (string=? verb "has-blob")
               (if (< (length w) 2) (err-reply "has-blob wants <sha256>") (ok-reply (num->str (field-blob-exists (list-get w 1)))))
-            (if (string=? verb "blessings") (ok-reply (node-blessings-text (vector-ref STORE 0)))
+            (if (string=? verb "blessings")
+              (let (t (node-blessings-text (vector-ref STORE 0))) (if (has-prefix t "error: ") (err-reply t) (ok-reply t)))
               (err-reply "unknown request"))))))))))))))
 
   ; ── the read-only doors (host 0348, lux) ──────────────────────────────

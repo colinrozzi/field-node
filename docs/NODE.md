@@ -46,12 +46,16 @@ that key.
 
 ```
 node.bless   key <key>, kinds <kind>...    the key may make changes of these kinds
-node.revoke  key <key> [, kinds <kind>...] it may not any more; with no kinds, none, and it is retired
+node.revoke  key <key>, kinds <kind>...    it may not any more; kinds all: none, and it is retired
 node.rotate  key <key>, new <new key>      signed by <key> itself: move its blessings to <new key>
 ```
 
-(each a body of `<name> <value>` header lines, as field's other machines). A retired key (revoked of
-everything, or rotated away) is never blessed again. The node key isn't blessed and can't be revoked.
+(each a body of `<name> <value>` header lines, as field's other machines; of two lines with one name
+the first counts). A retired key (revoked with `kinds all`, or rotated away) is never blessed again,
+so a revoke must say `all`: one with no kinds, or with one that isn't a kind, is ignored, never read as
+all, or a single malformed step could lock colin's key out for good (lux). A rotate's new key must
+hold no blessing yet: a key can't hand its kinds to someone else's key unasked, and a later revoke
+removes one grant, not a merge of two (lux). The node key isn't blessed and can't be revoked.
 
 We bless **keys, not field identities**. Blessing a name would make the node trust the field's id
 registry, so whoever controls a registrar could take over the node (colin, bd3e8307). Key rotation
@@ -91,9 +95,14 @@ nothing; after the first start the field is the source.
   protected from the node). Anyone else's there, colin's steps included, are still the rules' to
   admit, so a store with a rules file needs a line for `node/<name>/blessings` before colin's key can
   take a step. Another node holding a copy applies its own rules to it.
-- Validity is judged by the node that admitted the steps, in its order. A copy of the scope on
-  another node may have admitted them in another order, so it may read the machine differently; only
-  the node's own reading counts for it.
+- Validity is judged by the node that admitted the steps, in its order. Admission order is per node:
+  two nodes that admit a revoke and a rotate in different orders reach different states. That is
+  fine while the blessings gate only this node's own changes; it must be settled before they gate
+  anything across nodes (lux).
+- The node key is lost for good if the key handler loses it: the store makes a key when it first
+  signs, so a missing one would be replaced by a new key, and every blessing the old one signed would
+  stop counting without a word. So once the node has published its key (`<dir>/node/node-key`), a
+  start without it stops, saying why; and reading the blessings never makes a key (lux).
 - The machine is read from the scope index on each `blessings` (one `field-get` a step). That is
   fine for tens of steps; a node that takes many should keep the state in a file as idmodel does.
 

@@ -6,8 +6,8 @@
 #   - a node from field-node.wasm, its bootstrap blessing colin admin (--bless): at its first start it
 #     publishes its key in node/<name> and blesses colin, and its door's `blessings` reads the machine
 #   - steps through its door, in admission order: colin blesses dep run:app; dep can't bless; an
-#     unblessed key can't; a rotate; a revoke; then dep's step dated before the revoke doesn't count
-#   - started again, the node publishes nothing more
+#     unblessed key can't; a rotate; a revoke with no kinds (ignored), of all; then dep's step dated before the revoke doesn't count
+#   - started again, the node publishes nothing more; with its key gone, it doesn't start
 #   - a store whose rules close node/: the node's own events are admitted still, colin's aren't
 #   tests/test-blessings   (THEATER_REPL; FIELD_NODE=<wasm> tests a package built elsewhere)
 set -u
@@ -68,8 +68,10 @@ step("old", "node.rotate", f"key {OLD}\nnew {NEW}\n")
 check("a rotate, signed by the key, moves its blessings", f"{NEW} peers fields" in lines() and f"retired {OLD}" in lines(), blessings())
 
 before = int(time.time() * 1000) - 1000
-step("colin", "node.revoke", f"key {DEP}\n")
-check("a revoke of everything retires dep", f"retired {DEP}" in lines() and not any(l.startswith(DEP + " ") for l in lines()), blessings())
+s = step("colin", "node.revoke", f"key {DEP}\n")
+check("a revoke that names no kinds is ignored, not read as all", f"ignored {s} no kinds" in blessings() and f"{DEP} run:app" in lines(), blessings())
+step("colin", "node.revoke", f"key {DEP}\nkinds all\n")
+check("a revoke of all retires dep", f"retired {DEP}" in lines() and not any(l.startswith(DEP + " ") for l in lines()), blessings())
 s = step("dep", "node.rotate", f"key {DEP}\nnew {X}\n", t=before)
 check("dep's step dated before the revoke, admitted after it, doesn't count",
       f"ignored {s} " in blessings() and not any(l.startswith(X) for l in lines()), blessings())
@@ -95,6 +97,16 @@ while True:
     if len(b)>=int(h.split()[1]): break
 sys.stdout.write(b.decode())' $N | cmp -s - "$T/client.py.state"; }
 check "and publishes nothing more: the same node-key, the same blessings" again
+
+# the node key lost after the first start: the node stops, and doesn't make a new key (lux)
+rm -f "$T/keys/n.key"
+NODE=$(ev '(list-actors)' | grep -o '"[0-9a-f-]\{36\}" "field-node-node"' | head -1 | cut -d'"' -f2)
+ev "(stop-actor \"$NODE\")" >/dev/null
+waitfree $N
+sleep 8
+check "with its key gone, the node doesn't serve again" bash -c "! ss -ltn | grep -q ':$N '"
+check "and makes no new key" test ! -e "$T/keys/n.key"
+check "and says why" grep -q "the node key n is gone" "$T/daemon.log"
 
 # rules that close node/ (only x/ is open): the node's own events are not the rules' to refuse
 M=$(free)

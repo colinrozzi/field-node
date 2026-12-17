@@ -9,6 +9,11 @@
 ;                                      starts publish nothing: the field holds the blessings now, so
 ;                                      a changed site value changes nothing (it is still checked)
 ;                                      -> (ok "<identity event id>") or (err why)
+;   (node-key-check store)             before anything signs, at every start: once node-key exists
+;                                      the key must be there still. The store makes a missing key
+;                                      when it first signs, so a lost one would be replaced by a new
+;                                      key, every blessing the old one signed would stop counting,
+;                                      and nothing would say so (lux) -> (ok "") or (err why)
 ;   (node-blessings store)             the machine now: (list st judged), as blessings-fold
 ;   (node-blessings-text store)        its state as blessings-text, then "ignored <id> <why>\n" for
 ;                                      each step that didn't count: the door's `blessings`
@@ -16,7 +21,7 @@
 ; index, which is in seen order). Nothing refuses an event by them yet: the rule is a reading
 ; (blessings-valid?), which the config and the runner take up (NODE.md 4, 6).
 (module authority
-  (provide node-authority-start node-blessings node-blessings-text)
+  (provide node-authority-start node-key-check node-blessings node-blessings-text)
   (require paths "common/paths.wisp")
   (require store "./store.wisp")
   (require blessings "./blessings.wisp")
@@ -41,7 +46,7 @@
       ((ok kks)
         (let (had (read-or (fpath "node-key") ""))
           (if (not (string=? had "")) (ok had)
-            (let (key (field-node-key store))
+            (let (key (match (key-public store) ((ok k) k) ((err e) (match (key-new store) ((ok k) k) ((err x) "")))))
               (if (string=? key "") (err "the node has no key")
                 (let (id (field-own store (string-append "node/" store) "node.key"
                            (string-append "key " key "\nname " store "\n")))
@@ -51,6 +56,13 @@
                         (match (fs-write-durable (fpath "node-key") id)
                           ((ok x) (ok id))
                           ((err e) (err "can't write node-key")))))))))))))))
+
+  (define node-key-check (lambda (store)
+    (if (string=? (read-or (fpath "node-key") "") "") (ok "")
+      (if (string=? (field-node-key store) "")
+        (err (string-append "the node key " store " is gone from the key handler, but this node published it ("
+                            (fpath "node-key") "): restore the key, or move the store aside to start afresh"))
+        (ok "")))))
 
   ; the steps in admission order: every entry of the scope, a page at a time
   (define steps-from (lambda (scope after acc)
@@ -66,7 +78,8 @@
   (define node-blessings (lambda (store)
     (blessings-fold (field-node-key store) (steps-from (blessings-scope store) "" (list)))))
   (define node-blessings-text (lambda (store)
+    (if (string=? (field-node-key store) "") "error: the node has no key"
     (let (r (node-blessings store))
       (fold (lambda (acc j) (if (string=? (list-get j 1) "") acc (string-append acc "ignored " (car j) " " (list-get j 1) "\n")))
-            (blessings-text (car r)) (list-get r 1)))))
+            (blessings-text (car r)) (list-get r 1))))))
 )

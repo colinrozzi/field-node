@@ -112,12 +112,14 @@ first start and never let out. At that first start the node publishes it as its 
 `node.key` in `node/<name>` (body `key <hex>`, `name <name>`), then blesses each `--bless` key with a
 `node.bless` in `node/<name>/blessings`, all signed with the node key, and writes that identity
 event's id to `<dir>/node/node-key`. Later starts publish nothing (a changed `--bless` changes
-nothing; it is still checked). The node's own events in `node/<name>/` are admitted whatever
+nothing; it is still checked). If the key is gone from the key handler after that, the node
+doesn't start (its log says why) rather than make a new one: restore the key, or move the store aside. The node's own events in `node/<name>/` are admitted whatever
 `<dir>/node/rules` says; anyone else's there are the rules' to admit, as anywhere.
 
 The blessings machine (`src/node/blessings.wisp`, pure) reads the steps in `node/<name>/blessings` in
-the order the node admitted them: `node.bless` (`key`, `kinds`), `node.revoke` (`key`, and `kinds`
-or none for all), `node.rotate` (`key`, `new`; signed by `key` itself). A step counts only if its
+the order the node admitted them: `node.bless` (`key`, `kinds`), `node.revoke` (`key`, and `kinds`, or
+`kinds all` to retire the key for good), `node.rotate` (`key`, `new`, a key with no blessing yet;
+signed by `key` itself). A step counts only if its
 signer may take it when it is admitted (bless and revoke: the node key or an `admin` key), so
 nothing is backdated past a revoke. The node's door answers `blessings` with the machine now: `node
 <key>`, a line `<key> <kind>...` a blessed key, `retired <key>`, and `ignored <id> <why>` for each

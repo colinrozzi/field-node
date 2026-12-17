@@ -360,8 +360,9 @@
           (field-admit store (sign-by author id) text)))))))
 
   ; The node key (docs/NODE.md 3): the store's own key, which signs its seen chain, made in the key
-  ; handler at the first start and never let out -> its public half, or "" with no keys
-  (define field-node-key (lambda (store) (author-of store)))
+  ; handler at the first start (authority.wisp) and never let out -> its public half, or "" if the
+  ; key handler has none. A read never makes one (lux, 0361)
+  (define field-node-key (lambda (store) (match (key-public store) ((ok k) k) ((err e) ""))))
   ; An event the node signs with its key, in its own scope node/<store>/ (the key it publishes, the
   ; bootstrap's blessings): admitted whatever the rules say, as nothing is protected from the node
   ; (colin 084c87a0) -> its id, or "error: ..."

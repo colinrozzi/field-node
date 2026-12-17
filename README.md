@@ -53,6 +53,7 @@ release-0.1 is frozen; this is the new implementation.
 | `--listen` (`listen`) | the node's door, loopback | node |
 | `--public` (`public`) | the node's read-only door for the public scopes, `127.0.0.1:<port>`; omitted (`-`): none | node |
 | `--reader` (`reader`) | the node's read-only door for every scope but `private/`, the same; omitted (`-`): none | node |
+| `--bless KEY=KINDS` (`bless`) | a key the node blesses at its first start, `KINDS` joined by `+` (`peers`, `fields`, `run:NAME`, `admin`), repeatable; as the arg, `<key>=<kind>+...,...`; omitted (`-`): none. Read at the first start only (below) | node |
 | `--peer NAME=ADDR` (`peers`) | each node to follow, both ways: `host:port`, or `tls:<sni>:<host>:<port>:<key>` through its gate, `<key>` the key the peer answers that gate's challenge with (made on first start; its public half in `<dir>/peer/<key>.pub`) | peer |
 | `--ca-cert` (`ca-cert`) | the CA the gates' certificates are checked against; omitted: the web roots | peer |
 | `--gate` (`gate`) | the gate's public address | gate |
@@ -103,6 +104,26 @@ connection that isn't watching is closed after 300 s without a request; every se
 (taking messages from the node alone, `senders = ["spawner"]`, so no other actor can make it
 repeat a fake head to its watchers; the forwarders' too):
 its listen address only, no connect, no filesystem, no runtime, no process, no key.
+
+## The node key and its blessings (0.3.0, docs/NODE.md 3)
+
+The node key is the key the node signs its seen chain with (`--name`), made in its key handler at the
+first start and never let out. At that first start the node publishes it as its identity, an event
+`node.key` in `node/<name>` (body `key <hex>`, `name <name>`), then blesses each `--bless` key with a
+`node.bless` in `node/<name>/blessings`, all signed with the node key, and writes that identity
+event's id to `<dir>/node/node-key`. Later starts publish nothing (a changed `--bless` changes
+nothing; it is still checked). If the key is gone from the key handler after that, the node
+doesn't start (its log says why) rather than make a new one: restore the key, or move the store aside. The node's own events in `node/<name>/` are admitted whatever
+`<dir>/node/rules` says; anyone else's there are the rules' to admit, as anywhere.
+
+The blessings machine (`src/node/blessings.wisp`, pure) reads the steps in `node/<name>/blessings` in
+the order the node admitted them: `node.bless` (`key`, `kinds`), `node.revoke` (`key`, and `kinds`, or
+`kinds all` to retire the key for good), `node.rotate` (`key`, `new`, a key with no blessing yet;
+signed by `key` itself). A step counts only if its
+signer may take it when it is admitted (bless and revoke: the node key or an `admin` key), so
+nothing is backdated past a revoke. The node's door answers `blessings` with the machine now: `node
+<key>`, a line `<key> <kind>...` a blessed key, `retired <key>`, and `ignored <id> <why>` for each
+step that didn't count. Nothing refuses an event by the blessings yet; config and the runner will.
 
 ## Grants
 
@@ -158,6 +179,7 @@ nix develop -c tests/test-conformance    # SPEC-node 13 on the package, through 
 nix develop -c tests/test-entry          # the entry, its children, their grants, two nodes syncing through their gates
 nix develop -c tests/test-gate-caps      # the gate's caps per source and in all (0342)
 nix develop -c tests/test-read-doors     # the read-only doors: what each serves, blobs, no writes, bounds
+nix develop -c tests/test-blessings      # the node key and the blessings machine: its cases, and a node's
 nix develop -c tests/test-interop        # beside field's frozen node (its release packages): both ways, each gate
 nix develop -c tests/test-reproducible   # two builds, the same bytes
 ```

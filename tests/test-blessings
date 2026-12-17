@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# tests/test-blessings — the node key and the blessings machine (docs/NODE.md 3; src/node/blessings.wisp,
+# authority.wisp), on a scratch daemon:
+#   - the machine itself, pure (tests/blessings-cases.wisp, interpreted): bless, revoke, rotate, an
+#     unblessed key, a revoked key, run:NAME can't bless, admission order, the bootstrap's site value
+#   - a node from field-node.wasm, its bootstrap blessing colin admin (--bless): at its first start it
+#     publishes its key in node/<name> and blesses colin, and its door's `blessings` reads the machine
+#   - steps through its door, in admission order: colin blesses dep run:app; dep can't bless; an
+#     unblessed key can't; a rotate; a revoke with no kinds (ignored), of all; then dep's step dated before the revoke doesn't count
+#   - started again, the node publishes nothing more; with its key gone, it doesn't start
+#   - a store whose rules close node/: the node's own events are admitted still, colin's aren't
+#   tests/test-blessings   (THEATER_REPL; FIELD_NODE=<wasm> tests a package built elsewhere)
+set -u
+. "$(dirname "$0")/lib.sh"
+
+# the machine, pure: the module and its cases beside each other under the daemon's root
+mkdir -p "$T/root/unit"
+cp "$H/src/node/blessings.wisp" "$H/tests/blessings-cases.wisp" "$T/root/unit/"
+U=$("$TR" -p "$P" new unit)
+"$TR" -p "$P" eval "$U" '(require blessings-cases "unit/blessings-cases.wisp")' >/dev/null
+R=$("$TR" -p "$P" eval "$U" '(blessings-cases)' 2>&1)
+case $R in ok\ *) ok "the machine, pure: $R cases" ;; *) echo "$R"; fail "the machine, pure" ;; esac
+
+N=$(free)
+COLIN=$(pub colin)
+A=$(spawn n --dir n --name n --listen 127.0.0.1:$N --bless "$COLIN=admin")
+check "the node spawns" test -n "$A"
+check "its door listens" waitport $N
+NODEKEY=$(pub n)
+
+CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" "$N" "$T/root/n/node" "$NODEKEY" "$COLIN" <<'PY' || fails=$((fails + 1))
+import hashlib, os, sys, time
+exec(open(os.environ["CLIENT"]).read())
+N, STORE, NODEKEY, COLIN = sys.argv[4:8]
+bad = []
+def check(name, cond, info=""):
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  ({info!r})"[:400]))
+    if not cond: bad.append(name)
+def body_of(reply): return reply.split(b"\n", 1)[1].decode()
+def blessings(): return body_of(req(N, b"blessings\n"))
+def step(key, kind, body, t=None):
+    text = (f"field 1\nauthor {pub(key)}\nscope node/n/blessings\nkind {kind}\ntime {t or int(time.time()*1000)}\n"
+            f"body {len(body.encode())}\n{body}")
+    eid = hashlib.sha256(text.encode()).hexdigest()
+    r = admit(N, (eid, sign(key, eid), text))
+    assert r == b"ok 64\n" + eid.encode(), r
+    return eid
+def lines(): return blessings().splitlines()
+
+# the first start: the node key published, colin blessed by it
+ident = open(f"{STORE}/node-key").read().strip()
+r = req(N, f"get {ident}\n".encode())
+check("the node publishes its key: node.key in node/n, signed by it",
+      f"author {NODEKEY}\nscope node/n\nkind node.key\n".encode() in r and f"key {NODEKEY}\nname n\n".encode() in r, r)
+check("the door's blessings: the node key, and colin admin from the bootstrap",
+      lines() == [f"node {NODEKEY}", f"{COLIN} admin"], blessings())
+
+DEP, X, OLD, NEW = pub("dep"), pub("stranger"), pub("old"), pub("new")
+step("colin", "node.bless", f"key {DEP}\nkinds run:app\n")
+check("colin (admin) blesses dep run:app", f"{DEP} run:app" in lines(), blessings())
+s = step("dep", "node.bless", f"key {X}\nkinds admin\n")
+check("run:app can't bless", not any(l.startswith(X) for l in lines()) and f"ignored {s} the signer may not bless" in blessings(), blessings())
+s = step("stranger", "node.bless", f"key {X}\nkinds peers\n")
+check("an unblessed key can't bless", not any(l.startswith(X) for l in lines()) and f"ignored {s} " in blessings(), blessings())
+
+step("colin", "node.bless", f"key {OLD}\nkinds peers fields\n")
+step("old", "node.rotate", f"key {OLD}\nnew {NEW}\n")
+check("a rotate, signed by the key, moves its blessings", f"{NEW} peers fields" in lines() and f"retired {OLD}" in lines(), blessings())
+
+before = int(time.time() * 1000) - 1000
+s = step("colin", "node.revoke", f"key {DEP}\n")
+check("a revoke that names no kinds is ignored, not read as all", f"ignored {s} no kinds" in blessings() and f"{DEP} run:app" in lines(), blessings())
+step("colin", "node.revoke", f"key {DEP}\nkinds all\n")
+check("a revoke of all retires dep", f"retired {DEP}" in lines() and not any(l.startswith(DEP + " ") for l in lines()), blessings())
+s = step("dep", "node.rotate", f"key {DEP}\nnew {X}\n", t=before)
+check("dep's step dated before the revoke, admitted after it, doesn't count",
+      f"ignored {s} " in blessings() and not any(l.startswith(X) for l in lines()), blessings())
+s = step("colin", "node.bless", f"key {DEP}\nkinds run:app\n", t=1)
+check("nor does a bless of a retired key, dated at 1", f"ignored {s} the key is retired" in blessings(), blessings())
+open(os.environ["CLIENT"] + ".state", "w").write(blessings())
+sys.exit(1 if bad else 0)
+PY
+
+# started again: the same identity, and nothing published
+ID1=$(cat "$T/root/n/node/node-key")
+NODE=$(ev '(list-actors)' | grep -o '"[0-9a-f-]\{36\}" "field-node-node"' | head -1 | cut -d'"' -f2)
+ev "(stop-actor \"$NODE\")" >/dev/null
+waitfree $N
+check "the node, stopped, is started again by its entry" waitport $N 60
+again() { [ "$(cat "$T/root/n/node/node-key")" = "$ID1" ] &&
+  python3 -I -c 'import socket,sys; s=socket.create_connection(("127.0.0.1",int(sys.argv[1]))); s.sendall(b"blessings\n"); d=b""
+while True:
+    c=s.recv(65536)
+    if not c: break
+    d+=c
+    h,_,b=d.partition(b"\n")
+    if len(b)>=int(h.split()[1]): break
+sys.stdout.write(b.decode())' $N | cmp -s - "$T/client.py.state"; }
+check "and publishes nothing more: the same node-key, the same blessings" again
+
+# the node key lost after the first start: the node stops, and doesn't make a new key (lux)
+rm -f "$T/keys/n.key"
+NODE=$(ev '(list-actors)' | grep -o '"[0-9a-f-]\{36\}" "field-node-node"' | head -1 | cut -d'"' -f2)
+ev "(stop-actor \"$NODE\")" >/dev/null
+waitfree $N
+sleep 8
+check "with its key gone, the node doesn't serve again" bash -c "! ss -ltn | grep -q ':$N '"
+check "and makes no new key" test ! -e "$T/keys/n.key"
+check "and says why" grep -q "the node key n is gone" "$T/daemon.log"
+
+# rules that close node/ (only x/ is open): the node's own events are not the rules' to refuse
+M=$(free)
+mkdir -p "$T/root/m/node"; printf 'x/ *\n' > "$T/root/m/node/rules"
+spawn m --dir m --name m --listen 127.0.0.1:$M --bless "$COLIN=admin" >/dev/null
+check "with rules that close node/, the node still publishes its key and blesses colin" \
+  bash -c "for i in \$(seq 1 40); do [ -s '$T/root/m/node/node-key' ] && break; sleep 0.25; done; [ -s '$T/root/m/node/node-key' ]"
+CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" "$M" "$COLIN" <<'PY' || fails=$((fails + 1))
+import os, sys, time
+exec(open(os.environ["CLIENT"]).read())
+M, COLIN = sys.argv[4:6]
+b = req(M, b"blessings\n").split(b"\n", 1)[1].decode()
+print(("ok   " if f"{COLIN} admin" in b.splitlines() else "FAIL ") + "colin admin, by the node's own bless")
+eid, sig, text = event("colin", "node/m/blessings", f"key {pub('x')}\nkinds peers\n", kind="node.bless")
+r = admit(M, (eid, sig, text))
+ok_ = r.startswith(b"err ") and b"may not write" in r
+print(("ok   " if ok_ else "FAIL ") + f"colin's step is the rules' to refuse ({r!r})")
+sys.exit(0 if ok_ and f"{COLIN} admin" in b.splitlines() else 1)
+PY
+finish

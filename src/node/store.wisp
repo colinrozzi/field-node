@@ -16,6 +16,7 @@
 ;                              leaves these, and field-start records them
 ;   field/subs                 subscribers: "<actor> <scope> <kind prefix>" lines
 ;   field/node                 this node's name (its key's name)
+;   field/node-key             the id of the event that published the node key (authority.wisp)
 ;   field/ids/<name>/...       identities (field/docs/SPEC-id.md, idmodel.wisp), kept as
 ;                              id.* events are admitted
 ;   field/blobs/ab/cdef...     a blob: the bytes whose sha256 is abcdef... (SPEC-node 7.1)
@@ -24,6 +25,8 @@
   (provide (contract-out
              (field-start (-> string string))
              (field-admit (-> string string string string))
+             (field-own (-> string string string string string))
+             (field-node-key (-> string string))
              (field-get (-> string (result event string)))
              (field-exists (-> string s32))
              (field-file (-> string string))
@@ -325,14 +328,16 @@
   ; A complete event from anywhere: its text and signature -> its id, or
   ; "error: ...". Admitting one we already hold is a no-op, so duplicates cost
   ; nothing.
-  (define field-admit (lambda (store sig text)
+  (define field-admit (lambda (store sig text) (admit-as store sig text 0)))
+  ; own 1: the node's own event (field-own), which the rules don't govern
+  (define admit-as (lambda (store sig text own)
     (let (id (sha-of text))
       (if (string=? id "") "error: hash failed"
       (if (= (field-exists id) 1) id
       (let (e (parse id sig text))
         (if (bad? e) (bad-reason e)
         (if (= (sig-ok (event-author e) sig id) 0) "error: bad signature"
-        (if (= (may-write e) 0) "error: author may not write to this scope"
+        (if (and (= own 0) (= (may-write e) 0)) "error: author may not write to this scope"
         (let (missing (missing-parents (event-parents e)))
           (if (not (null? missing)) (string-append "error: missing parent " (car missing))
             (begin
@@ -353,6 +358,21 @@
       (let (text (encode a scope kind (u64->string (now)) (sort-set parents) (sort-set links) body))
         (let (id (sha-of text))
           (field-admit store (sign-by author id) text)))))))
+
+  ; The node key (docs/NODE.md 3): the store's own key, which signs its seen chain, made in the key
+  ; handler at the first start (authority.wisp) and never let out -> its public half, or "" if the
+  ; key handler has none. A read never makes one (lux, 0361)
+  (define field-node-key (lambda (store) (match (key-public store) ((ok k) k) ((err e) ""))))
+  ; An event the node signs with its key, in its own scope node/<store>/ (the key it publishes, the
+  ; bootstrap's blessings): admitted whatever the rules say, as nothing is protected from the node
+  ; (colin 084c87a0) -> its id, or "error: ..."
+  (define field-own (lambda (store scope kind body)
+    (if (not (scope-covers? (string-append "node/" store) scope)) "error: not the node's own scope"
+      (let (a (author-of store))
+        (if (string=? a "") "error: no signing key"
+          (let (text (encode a scope kind (u64->string (now)) (list) (list) body))
+            (let (id (sha-of text))
+              (admit-as store (sign-by store id) text 1))))))))
 
   ; ── following ─────────────────────────────────────────────────────────
   (define seen-entries (lambda (e)

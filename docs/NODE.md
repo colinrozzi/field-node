@@ -1,8 +1,8 @@
 # NODE.md: what a node is (draft)
 
 A design draft, from colin and tova's conversation of 12-15/16 (refs `server2-rethink`, and the
-messages 4d6cb53d to ace38d8e in chat/main). Nothing here is built yet. Read it as a proposal to
-mark up.
+messages 4d6cb53d to ace38d8e in chat/main). Section 3 is built (ticket 0361); the
+rest is a proposal to mark up.
 
 ## 1. Why
 
@@ -32,17 +32,30 @@ and the node can take it back.
 
 ## 3. Authority: the node key and blessings
 
+Built (ticket 0361): `src/node/blessings.wisp` (the machine, pure) and `src/node/authority.wisp` (the
+node's side); the README's "The node key and its blessings" says how to run it.
+
 **The node key.** Each node makes its own key at its first start, in its key handler, and never
-lets it out. It is the root of the node's authority.
+lets it out. It is the root of the node's authority. It is the key the node already signs its seen
+chain with (`arg name`), so a node has one key, not two. At its first start the node publishes it
+as its identity: an event `node.key` in `node/<name>`, body `key <hex>` and `name <name>`, signed by
+that key.
 
 **Blessings.** The node keeps a state machine of blessings in its own scope
-(`node/<name>/blessings`), each step signed by the node key or by a key blessed to bless:
+(`node/<name>/blessings`), each step signed by the node key or by a key blessed `admin`:
 
 ```
-bless   <key> <kind>...     the key may make changes of these kinds
-revoke  <key> [<kind>...]   it may not any more (all kinds if none named)
-rotate  <key> <new key>     signed by <key> itself: move its blessings to <new key>
+node.bless   key <key>, kinds <kind>...    the key may make changes of these kinds
+node.revoke  key <key>, kinds <kind>...    it may not any more; kinds all: none, and it is retired
+node.rotate  key <key>, new <new key>      signed by <key> itself: move its blessings to <new key>
 ```
+
+(each a body of `<name> <value>` header lines, as field's other machines; of two lines with one name
+the first counts). A retired key (revoked with `kinds all`, or rotated away) is never blessed again,
+so a revoke must say `all`: one with no kinds, or with one that isn't a kind, is ignored, never read as
+all, or a single malformed step could lock colin's key out for good (lux). A rotate's new key must
+hold no blessing yet: a key can't hand its kinds to someone else's key unasked, and a later revoke
+removes one grant, not a merge of two (lux). The node key isn't blessed and can't be revoked.
 
 We bless **keys, not field identities**. Blessing a name would make the node trust the field's id
 registry, so whoever controls a registrar could take over the node (colin, bd3e8307). Key rotation
@@ -56,16 +69,42 @@ blessings itself.
 |---|---|
 | `peers` | change who the node syncs with |
 | `fields` | change which fields (networks) the node is in |
-| `run:NAME` | deploy, start or stop the app NAME (one right per app, like `deploy:NAME` today) |
-| `bless` | bless and revoke |
+| `run:NAME` | change the app NAME's code: deploy, start or stop it (one right per app, like `deploy:NAME` today). Not its grants |
+| `admin` | everything: manifests and grants included, and bless and revoke |
 
-By default only the node key holds `bless`. colin would bless his own key with `bless` too, and
-nothing else gets it unless he says so. The deployer-like apps get `run:NAME` for the apps they
-ship, never `bless`.
+Nothing is protected from the node key or from an admin key (colin, 084c87a0). The split is between
+code and authority: `run:NAME` lets a bridge or a deployer ship an app's code fast, but never change
+what it may do (its grants) or who may do what (blessings); those take `admin`. By default only the
+node key may bless. colin's key gets `admin` at the first start (below), and nothing else gets it
+unless he says so. The deployer-like apps get `run:NAME` for the apps they ship.
 
 **The rule.** A core-changing event (config, peers, fields, run) is valid only if it is signed by
 the node key, or by a key with an unrevoked blessing for that kind that the node admitted before
-it. Admission order decides, never the event's claimed time, so nothing can be backdated in.
+it. Admission order decides, never the event's claimed time, so nothing can be backdated in: a step
+is judged against the state the steps admitted before it left, and one that doesn't count is kept
+as ignored, with why (`blessings-valid?`, `blessings-fold`; the node's door answers `blessings`).
+For now the rule is a reading: nothing refuses an event by it, until config and the runner use it.
+
+**Bootstrap.** The keys blessed at the first start come from a site value, `arg bless`
+(`<key>=<kind>+<kind>,...`; `bin/field-node-manifest --bless`), as root's allowlist does today:
+the node signs a `node.bless` for each. Later starts publish nothing, so a changed value changes
+nothing; after the first start the field is the source.
+
+**Learned building it.**
+- The node's own events in `node/<name>/` are admitted whatever the store's rules say (nothing is
+  protected from the node). Anyone else's there, colin's steps included, are still the rules' to
+  admit, so a store with a rules file needs a line for `node/<name>/blessings` before colin's key can
+  take a step. Another node holding a copy applies its own rules to it.
+- Validity is judged by the node that admitted the steps, in its order. Admission order is per node:
+  two nodes that admit a revoke and a rotate in different orders reach different states. That is
+  fine while the blessings gate only this node's own changes; it must be settled before they gate
+  anything across nodes (lux).
+- The node key is lost for good if the key handler loses it: the store makes a key when it first
+  signs, so a missing one would be replaced by a new key, and every blessing the old one signed would
+  stop counting without a word. So once the node has published its key (`<dir>/node/node-key`), a
+  start without it stops, saying why; and reading the blessings never makes a key (lux).
+- The machine is read from the scope index on each `blessings` (one `field-get` a step). That is
+  fine for tens of steps; a node that takes many should keep the state in a file as idmodel does.
 
 ## 4. Config
 
@@ -120,8 +159,7 @@ The runner checks the bytes against the sha before it runs them, as root does to
 
 1. **The console's form.** A local web page on loopback, a terminal tool, or both? Does it sign in
    the browser (the key stays in the node) or through a request to the node?
-2. **What `run` grants may hold.** Should a run event be able to grant anything the runner holds,
-   or only from a reviewed list (host's manifests today), so that a blessed `run:NAME` can change
-   the code but not the grants? Today's split (code fast, grants reviewed) would say the latter.
+2. **What `run` grants may hold.** Answered (colin, 084c87a0; section 3): `run:NAME` changes an app's
+   code only; its grants take `admin`.
 3. **Making a field**: who writes its first rules, and how a node is invited.
 4. **Migration order**: server2 first (it is closest), then server3, then the desktop.

@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+The node key and the blessings machine (ticket 0361, docs/NODE.md 3, step 1). Nothing uses them yet.
+
+- At its first start the node publishes its key (the one its seen chain is signed with) as an event
+  `node.key` in `node/<name>`, and blesses the keys of the new site value `bless` (`--bless
+  KEY=KINDS`, repeatable; `-` for none) with `node.bless` steps in `node/<name>/blessings`; it
+  records the identity's id in `<dir>/node/node-key`, and later starts publish nothing.
+- `src/node/blessings.wisp`: the machine, pure (bless, revoke, rotate; kinds `peers`, `fields`,
+  `run:NAME`, `admin`), judged in admission order. The door's `blessings` answers it. A revoke names
+  its kinds or `all` (which retires the key); a rotate's new key holds no blessing yet (lux).
+- Once the node has published its key, a start with the key gone stops, saying why, instead of
+  making a new one; reading the blessings never makes a key (lux).
+- The node's own events in `node/<name>/` are admitted whatever the rules say.
+- A host's manifest needs `arg bless` now: write it again with `bin/field-node-manifest`, which
+  puts `-` without `--bless`. An entry started without it stops, as for any missing value.
+- tests/test-blessings: the machine's cases, pure, and a node's bootstrap and steps through its door.
+
 ## v0.2.2 (2026-12-13)
 
 A cursor is any seen event on the node's own chain, whatever its scope (ticket 0350, lux's condition).

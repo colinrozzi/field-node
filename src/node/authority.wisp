@@ -34,13 +34,21 @@
 ;   (node-config-admitted? store text) is text (an event just admitted) a step in node/<store>/config?
 ;   (node-config-door-text)            the config as config-text, then "ignored <id> <why>\n" for
 ;                                      each step after the reset that didn't count: the door's `config`
+;
+; What the runner runs (runs.wisp, NODE.md 6, ticket 0364): the steps in node/<store>/run, judged with
+; the blessings in one admission order, read from the scope index on each ask (as the blessings). No
+; reset point: a config reset is the peers' recovery and doesn't forget what runs.
+;   (node-runs-text store)             the apps as runs-text, then "ignored <id> <why>\n" for each step
+;                                      that didn't count: the door's `runs`
 (module authority
   (provide node-authority-start node-key-check node-blessings node-blessings-text
-           node-config-start node-config-refresh node-config-admitted? node-config-door-text)
+           node-config-start node-config-refresh node-config-admitted? node-config-door-text
+           node-runs-text)
   (require paths "common/paths.wisp")
   (require store "./store.wisp")
   (require blessings "./blessings.wisp")
   (require config "./config.wisp")
+  (require runs "./runs.wisp")
   (require list "std/list.wisp")
 
   (define read-or (lambda (path dflt) (match (fs-read-text path) ((ok t) t) ((err e) dflt))))
@@ -160,4 +168,26 @@
         (let (r (config-now))
           (fold (lambda (acc j) (if (string=? (list-get j 1) "") acc (string-append acc "ignored " (car j) " " (list-get j 1) "\n")))
                 (config-text (car r) (vector-ref CFG 3)) (list-get r 2)))))))
+
+  ; ── what the runner runs (NODE.md 6) ────────────────────────────────────
+  (define run-scope (lambda (store) (string-append "node/" store "/run")))
+  ; the blessings' and the runs' steps merged in admission order, each (id author kind body which seq)
+  (define runs-merged (lambda (store after acc)
+    (let (p (field-scope (list (blessings-scope store) (run-scope store)) after "" 256))
+      (let (acc2 (fold (lambda (acc e)
+                         (let (ev (field-get (scope-entry.id e)))
+                           (if (bad? ev) acc
+                             (let (which (if (string=? (event-scope ev) (blessings-scope store)) "blessings"
+                                           (if (string=? (event-scope ev) (run-scope store)) "run" "")))
+                               (if (string=? which "") acc
+                                 (list-push acc (list (event-id ev) (event-author ev) (event-kind ev) (event-body ev)
+                                                      which (scope-entry.n e))))))))
+                       acc (scope-page.entries p)))
+        (if (scope-page.more p) (runs-merged store (scope-page.cursor p) acc2) acc2)))))
+  (define runs-now (lambda (store) (runs-fold (field-node-key store) (runs-merged store "" (list)))))
+  (define node-runs-text (lambda (store)
+    (if (string=? (field-node-key store) "") "error: the node has no key"
+      (let (r (runs-now store))
+        (fold (lambda (acc j) (if (string=? (list-get j 1) "") acc (string-append acc "ignored " (car j) " " (list-get j 1) "\n")))
+              (runs-text (car r)) (list-get r 2))))))
 )

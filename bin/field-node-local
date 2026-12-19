@@ -1,0 +1,364 @@
+#!/bin/sh
+# bin/field-node-local — a field node on this computer, in one command (docs/LOCAL.md): installs
+# theater-repl, field-node and field-viewer (their latest releases, each file's sha256 checked)
+# under ~/.local/share/field-node, writes the node's manifest with the release's field-node-manifest
+# (its name from the hostname, its door on 127.0.0.1, no gate, no peers) and the viewer's, and runs
+# both as services of a theater-repl daemon of their own on 127.0.0.1:7870: on macOS a launchd
+# agent (it starts again at login, and if it ends), elsewhere a background process. Prints the
+# node's name, door and public key, and the viewer's address.
+#
+#   sh field-node-local                  install (or update) and start; safe to run again
+#   sh field-node-local --name NAME      the node's name, on the first run only (default: the hostname)
+#   sh field-node-local --status         what runs, and where
+#   sh field-node-local --stop           stop the daemon (the node and the viewer); the next run starts it
+#   sh field-node-local --uninstall      stop, and remove what was installed; the node's store and
+#                                        key are kept (docs/LOCAL.md says how to delete them)
+#   --no-launchd                         on macOS, a background process instead of a launchd agent
+#
+# Running it again keeps the node's name, key and store: the key is made once, by the node, in
+# <home>/keys, and the store is <home>/root/field-node. A newer release is installed beside the
+# old, and the daemon restarted only when something it runs changed.
+#
+# The environment can pin each release (a tag, vX.Y.Z) and move the ports:
+#   FIELD_NODE_HOME      where everything goes (default ~/.local/share/field-node)
+#   FIELD_NODE_VERSION   colinrozzi/field-node's release   VIEWER_VERSION  colinrozzi/field-view's
+#   WISP_VERSION         colinrozzi/wisp's (theater-repl)
+#   FIELD_NODE_PORT      the daemon's port (default 7870); the node's door is the next (7871), its
+#                        reader door (every scope but private/, for the viewer) the next (7872),
+#                        and the viewer the next (7873)
+#   FIELD_NODE_FROM      a directory with field-node.wasm, field-node.toml and field-node-manifest
+#                        to install instead of a release (CI: the package this checkout builds)
+#   VIEWER_FROM          a directory with field-viewer.wasm and field-viewer.toml, the same
+#
+# The viewer has no login, so it answers only Host 127.0.0.1:7873 and localhost:7873 (its hosts
+# file), and any other Host gets 421: a website that rebinds its own name to 127.0.0.1 can't read
+# it (lux, 0365). field-view checks Host from v0.1.4; an older release's viewer isn't run at all,
+# and once running, a viewer that answers Host evil.example stops everything here.
+set -eu
+
+HOME_DIR=${FIELD_NODE_HOME:-$HOME/.local/share/field-node}
+PORT=${FIELD_NODE_PORT:-7870}
+DOOR=127.0.0.1:$((PORT + 1)) READER=127.0.0.1:$((PORT + 2)) VIEW=127.0.0.1:$((PORT + 3))
+# another port is another node (tests/test-local's), with an agent of its own
+LABEL=com.colinrozzi.field-node; [ "$PORT" = 7870 ] || LABEL=$LABEL.$PORT
+PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
+
+# how to run this again: this file, or (from curl | sh) the same from main
+if [ -f "$0" ]; then SELF="sh $0"
+else SELF="curl -fsSL https://raw.githubusercontent.com/colinrozzi/field-node/main/bin/field-node-local | sh -s --"; fi
+die() { echo "field-node-local: $*" >&2; exit 1; }
+say() { echo "field-node-local: $*"; }
+
+ACTION=start NAME= LAUNCHD=1
+while [ $# -gt 0 ]; do
+  case $1 in
+    --name) [ $# -ge 2 ] || die "--name needs a name"; NAME=$2; shift ;;
+    --status) ACTION=status ;; --stop) ACTION=stop ;; --uninstall) ACTION=uninstall ;;
+    --no-launchd) LAUNCHD=0 ;;
+    -h | --help) [ -f "$0" ] && sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown $1 (--help)" ;;
+  esac
+  shift
+done
+case $PORT in *[!0-9]*) die "FIELD_NODE_PORT: a port, not $PORT" ;; esac
+[ "$PORT" -ge 1024 ] && [ "$PORT" -le 65532 ] || die "FIELD_NODE_PORT: 1024-65532, not $PORT"
+OS=$(uname -s)
+[ "$OS" = Darwin ] || LAUNCHD=0
+
+TR=$HOME_DIR/bin/theater-repl
+tr_() { "$TR" -p "$PORT" "$@"; }
+answers() { [ -x "$TR" ] && tr_ list >/dev/null 2>&1; }
+launchd_loaded() { [ "$OS" = Darwin ] && launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; }
+pid_alive() { [ -f "$HOME_DIR/daemon.pid" ] && kill -0 "$(cat "$HOME_DIR/daemon.pid")" 2>/dev/null; }
+ours() { launchd_loaded || pid_alive; }
+
+stop() {
+  if launchd_loaded; then launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true; fi
+  if pid_alive; then
+    tr_ down >/dev/null 2>&1 || kill "$(cat "$HOME_DIR/daemon.pid")" 2>/dev/null || true
+  fi
+  rm -f "$HOME_DIR/daemon.pid"
+  i=0; while answers && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+  ! answers || die "the daemon on 127.0.0.1:$PORT is still up"
+}
+
+case $ACTION in
+  stop)
+    if ours; then stop; say "stopped (the node and the viewer); run it again to start them"
+    else say "not running"; fi
+    exit 0 ;;
+  uninstall)
+    ours && stop
+    rm -f "$PLIST"
+    rm -rf "$HOME_DIR/bin" "$HOME_DIR/pkg" "$HOME_DIR/config.toml" "$HOME_DIR/node.toml" "$HOME_DIR/viewer.toml"
+    say "removed the programs, the manifests and the launchd agent"
+    say "kept the node's store and key: $HOME_DIR/root, $HOME_DIR/keys ($HOME_DIR/name names it)"
+    say "to delete them too (the node and everything in it, for good): rm -rf '$HOME_DIR'"
+    exit 0 ;;
+  status)
+    if answers; then
+      say "the daemon answers on 127.0.0.1:$PORT$(launchd_loaded && echo ' (launchd agent '$LABEL')')"
+      tr_ services
+    else say "not running"; fi
+    [ -f "$HOME_DIR/name" ] && say "node $(cat "$HOME_DIR/name"), door $DOOR, viewer http://$VIEW/"
+    exit 0 ;;
+esac
+
+# ── what's needed ───────────────────────────────────────────────────────────
+for c in curl uname sed awk; do command -v $c >/dev/null 2>&1 || die "needs $c"; done
+if command -v sha256sum >/dev/null 2>&1; then sum() { sha256sum "$1" | cut -c1-64; }
+else sum() { shasum -a 256 "$1" | cut -c1-64; }; fi
+case $OS-$(uname -m) in
+  Linux-x86_64 | Linux-amd64) ASSET=theater-repl-linux-x86_64 ;;
+  Darwin-arm64 | Darwin-aarch64) ASSET=theater-repl-darwin-aarch64 ;;
+  Darwin-x86_64) ASSET=theater-repl-darwin-x86_64 ;;
+  *) die "no theater-repl release for $OS $(uname -m)" ;;
+esac
+mkdir -p "$HOME_DIR/bin" "$HOME_DIR/pkg" "$HOME_DIR/root" "$HOME_DIR/keys"
+chmod 700 "$HOME_DIR/keys"
+
+# ── releases ────────────────────────────────────────────────────────────────
+is_tag() { case $1 in v[0-9]*.[0-9]*.[0-9]*) case ${1#v} in *[!0-9.]*) return 1 ;; esac ;; *) return 1 ;; esac; }
+# the tag a repo's /releases/latest redirects to
+latest() {
+  t=$(curl -fsSI --proto =https "https://github.com/$1/releases/latest" | tr -d '\r' |
+    sed -n 's|^[Ll]ocation: .*/releases/tag/\(v[0-9.]*\)$|\1|p' | head -n 1)
+  is_tag "$t" || die "couldn't tell $1's latest release"
+  echo "$t"
+}
+# each asset's sha256 as GitHub's API gives it: "<name> <sha256>" lines (GITHUB_TOKEN, if set, for
+# its rate limit: 60 calls an hour without)
+digests() {
+  if [ -n "${GITHUB_TOKEN:-}" ]; then set -- "$1" "$2" -H "Authorization: Bearer $GITHUB_TOKEN"; else set -- "$1" "$2"; fi
+  r=$1 t=$2; shift 2
+  curl -fsSL --proto =https "$@" "https://api.github.com/repos/$r/releases/tags/$t" | tr ',' '\n' |
+    awk -F'"' '$2 == "name" { n = $4 } $2 == "digest" && $4 ~ /^sha256:/ { print n, substr($4, 8) }'
+}
+# fetch REPO TAG ASSET DIR: download one asset into DIR and check it. Its sha256 is the release's
+# ASSET.sha256 if there is one, else GitHub's digest for it; none, or a mismatch, fails. A file
+# fetched and checked before is kept while it still has the sha256 it was checked with (DIR/.ASSET.ok),
+# so running this again downloads nothing that's there
+fetch() {
+  f=$4/$3 ok=$4/.$3.ok
+  if [ -f "$f" ] && [ -f "$ok" ] && [ "$(sum "$f")" = "$(cat "$ok")" ]; then return 0; fi
+  want=$(curl -fsSL --proto =https "https://github.com/$1/releases/download/$2/$3.sha256" 2>/dev/null | cut -c1-64) || want=
+  from="$3.sha256"
+  if [ ${#want} -ne 64 ]; then
+    want=$(digests "$1" "$2" | awk -v a="$3" '$1 == a { print $2 }')
+    from="GitHub's digest"
+  fi
+  [ ${#want} -eq 64 ] || die "no sha256 for $1 $2 $3 (if GitHub's API refused: its rate limit; set GITHUB_TOKEN, or wait an hour)"
+  if ! { [ -f "$f" ] && [ "$(sum "$f")" = "$want" ]; }; then
+    curl -fsSL --proto =https "https://github.com/$1/releases/download/$2/$3" -o "$f.part" || die "couldn't download $1 $2 $3"
+    got=$(sum "$f.part")
+    [ "$got" = "$want" ] || { rm -f "$f.part"; die "$1 $2 $3: sha256 $got, not $want ($from)"; }
+    mv -f "$f.part" "$f"
+  fi
+  echo "$want" > "$ok"
+  say "$1 $2 $3: sha256 $want ($from)"
+}
+
+WISP_VERSION=${WISP_VERSION:-$(latest colinrozzi/wisp)}
+FIELD_NODE_VERSION=${FIELD_NODE_VERSION:-$(latest colinrozzi/field-node)}
+VIEWER_VERSION=${VIEWER_VERSION:-$(latest colinrozzi/field-view)}
+for v in "$WISP_VERSION" "$FIELD_NODE_VERSION" "$VIEWER_VERSION"; do is_tag "$v" || die "not a release tag: $v"; done
+
+WISP_PKG=$HOME_DIR/pkg/wisp-$WISP_VERSION
+mkdir -p "$WISP_PKG"
+fetch colinrozzi/wisp "$WISP_VERSION" "$ASSET" "$WISP_PKG"
+chmod 755 "$WISP_PKG/$ASSET"
+"$WISP_PKG/$ASSET" version | grep -qxF "$WISP_VERSION" || die "$WISP_PKG/$ASSET isn't $WISP_VERSION"
+ln -sfn "$WISP_PKG/$ASSET" "$TR"
+
+if [ -n "${FIELD_NODE_FROM:-}" ]; then
+  NODE_PKG=$HOME_DIR/pkg/field-node-local
+  mkdir -p "$NODE_PKG"
+  for f in field-node.wasm field-node.toml field-node-manifest; do
+    [ -f "$FIELD_NODE_FROM/$f" ] || die "FIELD_NODE_FROM: no $f in $FIELD_NODE_FROM"
+    cp -f "$FIELD_NODE_FROM/$f" "$NODE_PKG/$f"
+  done
+  FIELD_NODE_VERSION="from $FIELD_NODE_FROM"
+else
+  NODE_PKG=$HOME_DIR/pkg/field-node-$FIELD_NODE_VERSION
+  mkdir -p "$NODE_PKG"
+  for f in field-node.wasm field-node.toml field-node-manifest; do fetch colinrozzi/field-node "$FIELD_NODE_VERSION" $f "$NODE_PKG"; done
+fi
+chmod 755 "$NODE_PKG/field-node-manifest"
+# the viewer: from v0.1.4 (field-view checks Host), or from VIEWER_FROM (checked by the probe below)
+ge() { echo "${1#v} ${2#v}" | awk '{ split($1, a, "."); split($2, b, "."); for (i = 1; i <= 3; i++) { if (a[i] + 0 > b[i] + 0) exit 0; if (a[i] + 0 < b[i] + 0) exit 1 } exit 0 }'; }
+if [ -n "${VIEWER_FROM:-}" ]; then
+  VIEWER_PKG=$HOME_DIR/pkg/field-viewer-local
+  mkdir -p "$VIEWER_PKG"
+  for f in field-viewer.wasm field-viewer.toml; do
+    [ -f "$VIEWER_FROM/$f" ] || die "VIEWER_FROM: no $f in $VIEWER_FROM"
+    cp -f "$VIEWER_FROM/$f" "$VIEWER_PKG/$f"
+  done
+  VIEWER_VERSION="from $VIEWER_FROM"
+  VIEWER=1
+elif ge "$VIEWER_VERSION" v0.1.4; then
+  VIEWER_PKG=$HOME_DIR/pkg/field-viewer-$VIEWER_VERSION
+  mkdir -p "$VIEWER_PKG"
+  for f in field-viewer.wasm field-viewer.toml; do fetch colinrozzi/field-view "$VIEWER_VERSION" $f "$VIEWER_PKG"; done
+  VIEWER=1
+else
+  VIEWER=0
+  say "no viewer: field-view $VIEWER_VERSION doesn't check Host, so any website could read it (DNS rebinding); one from v0.1.4 does: run this again then"
+fi
+
+# ── the node's name: given or from the hostname on the first run, then kept ──────
+if [ -f "$HOME_DIR/name" ]; then
+  OLD=$(cat "$HOME_DIR/name")
+  [ -z "$NAME" ] || [ "$NAME" = "$OLD" ] || die "this node is $OLD; its name is its key's, so it stays (--uninstall and delete $HOME_DIR for a new node)"
+  NAME=$OLD
+else
+  if [ -z "$NAME" ]; then
+    h=$( (scutil --get LocalHostName || hostname -s || hostname || uname -n) 2>/dev/null | head -n 1)
+    NAME=$(echo "${h%%.*}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9-\n' '-' | sed 's/--*/-/g; s/^-//; s/-$//' | cut -c1-40)
+  fi
+  [ -n "$NAME" ] || die "couldn't make a name from the hostname: give --name"
+  echo "$NAME" > "$HOME_DIR/name"
+fi
+case $NAME in *[!a-z0-9-]* | -* | "") die "a node's name is a-z, 0-9 and -, not $NAME" ;; esac
+
+# ── the manifests and the daemon's config ─────────────────────────────────────
+NEW=$HOME_DIR/.new; rm -rf "$NEW"; mkdir -p "$NEW"
+# The release's writer. Before 0.3.0 it fails on macOS's /bin/bash, 3.2, where "${a[@]}" of an
+# empty array is unbound under set -u (and this node has no peers): there, it runs again without
+# set -u (ticket 0365)
+write_node() {
+  bash "$1" --template "$NODE_PKG/field-node.toml" --package "$NODE_PKG/field-node.wasm" \
+    --root "$HOME_DIR/root" --dir field-node --name "$NAME" --listen "$DOOR" --reader "$READER" > "$NEW/node.toml"
+}
+if ! write_node "$NODE_PKG/field-node-manifest" 2> "$NEW/err"; then
+  bash -c '[ "${BASH_VERSINFO[0]}" -lt 4 ]' || die "field-node-manifest: $(cat "$NEW/err")"
+  say "field-node-manifest failed on bash $(bash -c 'echo $BASH_VERSION'); running it without set -u"
+  sed 's/^set -eu$/set -e/' "$NODE_PKG/field-node-manifest" > "$NEW/writer"
+  write_node "$NEW/writer" || die "field-node-manifest failed"
+fi
+rm -f "$NEW/err" "$NEW/writer"
+if [ "$VIEWER" = 1 ]; then
+  sed -e "s|@PACKAGE@|$VIEWER_PKG/field-viewer.wasm|g" -e "s|@STATE@|$HOME_DIR/root|g" -e "s|@DIR@|viewer|g" \
+      -e "s|@LISTEN@|$VIEW|g" -e "s|@NODE@|$READER|g" -e "s|@BASE@|/|g" -e "s|@SCOPES@|*|g" \
+      "$VIEWER_PKG/field-viewer.toml" | grep -v '^#' > "$NEW/viewer.toml"
+  printf '# the Host values the viewer answers (field-node-local; any other gets 421)\n%s\nlocalhost:%s\n' "$VIEW" "${VIEW#*:}" > "$NEW/hosts"
+else
+  : > "$NEW/viewer.toml"; : > "$NEW/hosts"
+fi
+! grep -q '@[A-Z_]*@' "$NEW/node.toml" "$NEW/viewer.toml" || die "a manifest kept a @NAME@: $(grep -ho '@[A-Z_]*@' "$NEW/node.toml" "$NEW/viewer.toml" | sort -u | tr '\n' ' ')"
+cat > "$NEW/config.toml" <<EOF
+# field-node-local's daemon (docs/LOCAL.md): the node and its viewer, as services
+[filesystem]
+root = "$HOME_DIR/root"
+
+[keys]
+dir = "$HOME_DIR/keys"
+
+[http]
+allowed_hosts = []
+
+[[service]]
+name = "field-node"
+manifest = "$HOME_DIR/node.toml"
+EOF
+if [ "$VIEWER" = 1 ]; then printf '\n[[service]]\nname = "field-viewer"\nmanifest = "%s"\n' "$HOME_DIR/viewer.toml" >> "$NEW/config.toml"; fi
+if [ "$LAUNCHD" = 1 ]; then
+  cat > "$NEW/plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$TR</string><string>-p</string><string>$PORT</string>
+    <string>--config</string><string>$HOME_DIR/config.toml</string><string>serve</string>
+  </array>
+  <key>WorkingDirectory</key><string>$HOME_DIR</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$HOME_DIR/daemon.log</string>
+  <key>StandardErrorPath</key><string>$HOME_DIR/daemon.log</string>
+</dict>
+</plist>
+EOF
+fi
+
+# what the daemon runs: the binary it starts from, the config and the manifests (packages by path)
+changed=0
+same() { [ -f "$2" ] && cmp -s "$1" "$2"; }
+for f in config.toml node.toml viewer.toml; do same "$NEW/$f" "$HOME_DIR/$f" || changed=1; done
+same "$NEW/hosts" "$HOME_DIR/root/viewer/hosts" || changed=1
+[ "$LAUNCHD" = 0 ] || same "$NEW/plist" "$PLIST" || changed=1
+[ "$(cat "$HOME_DIR/running" 2>/dev/null)" = "$WISP_VERSION $FIELD_NODE_VERSION $VIEWER_VERSION" ] || changed=1
+
+if answers && ! ours; then
+  die "something else answers on 127.0.0.1:$PORT (not this node's daemon): set FIELD_NODE_PORT"
+fi
+if ours && [ "$changed" = 0 ]; then
+  say "already running, and nothing changed"
+else
+  if ours; then say "restarting the daemon (something it runs changed)"; stop; fi
+  for f in config.toml node.toml viewer.toml; do mv -f "$NEW/$f" "$HOME_DIR/$f"; done
+  mkdir -p "$HOME_DIR/root/viewer"; mv -f "$NEW/hosts" "$HOME_DIR/root/viewer/hosts"
+  if [ "$LAUNCHD" = 1 ]; then
+    mkdir -p "$(dirname "$PLIST")"; mv -f "$NEW/plist" "$PLIST"
+    launchctl bootstrap "gui/$(id -u)" "$PLIST" || die "launchctl couldn't load $PLIST (over ssh, try --no-launchd)"
+  else
+    cd "$HOME_DIR"
+    nohup "$TR" -p "$PORT" --config "$HOME_DIR/config.toml" serve >> "$HOME_DIR/daemon.log" 2>&1 &
+    echo $! > "$HOME_DIR/daemon.pid"
+    cd - >/dev/null
+  fi
+  echo "$WISP_VERSION $FIELD_NODE_VERSION $VIEWER_VERSION" > "$HOME_DIR/running"
+fi
+rm -rf "$NEW"
+
+# ── wait for it, then say what runs ─────────────────────────────────────────────
+i=0; until answers; do
+  i=$((i + 1)); [ $i -lt 120 ] || die "the daemon didn't start; its log: $HOME_DIR/daemon.log"; sleep 0.25
+done
+# the node's door
+i=0; until bash -c "exec 3<>/dev/tcp/${DOOR%:*}/${DOOR#*:}" 2>/dev/null; do
+  i=$((i + 1)); [ $i -lt 240 ] || { tr_ services >&2; die "the node doesn't answer on $DOOR; the daemon's log: $HOME_DIR/daemon.log"; }
+  sleep 0.25
+done
+if [ "$VIEWER" = 1 ]; then
+  # the viewer answers through the node's reader door: that is both up
+  i=0; until curl -fsS -o /dev/null "http://$VIEW/live/snapshot" 2>/dev/null; do
+    i=$((i + 1)); [ $i -lt 240 ] || { tr_ services >&2; die "the viewer doesn't answer on $VIEW; the daemon's log: $HOME_DIR/daemon.log"; }
+    sleep 0.25
+  done
+  # and refuses another Host (DNS rebinding): if not, nothing here runs
+  code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "http://$VIEW/live/snapshot" 2>/dev/null) || code=
+  if [ "$code" != 421 ]; then
+    # and nothing starts it again: not the agent at the next login, not the config
+    stop; rm -f "$PLIST" "$HOME_DIR/config.toml" "$HOME_DIR/running"
+    die "the viewer answered Host evil.example (HTTP ${code:-nothing}), so any website could read it: stopped everything. field-view $VIEWER_VERSION; pin VIEWER_VERSION to one that checks Host"
+  fi
+fi
+# the node's public key, from a session in its daemon (the key itself never leaves the daemon). A
+# node from 0.3.0 (its template has @BLESS@) makes its key at its first start: wait for it, and never
+# make it here, which would race the node's own key-new. One before makes it at its first signed
+# event: make it now as the node would (key-public, else key-new), so it is the node's from then on
+S=$(tr_ new field-node-local)
+pub="(match (key-public \"$NAME\") ((ok p) p) ((err e) \"\"))"
+if grep -q '@BLESS@' "$NODE_PKG/field-node.toml"; then
+  i=0; until KEY=$(tr_ eval "$S" "$pub" | tr -d '"'); [ ${#KEY} -eq 64 ] || [ $i -ge 120 ]; do sleep 0.5; i=$((i + 1)); done
+else
+  KEY=$(tr_ eval "$S" "(match (key-public \"$NAME\") ((ok p) p) ((err e) (match (key-new \"$NAME\") ((ok p) p) ((err x) $pub))))" | tr -d '"')
+fi
+tr_ stop "$S" >/dev/null 2>&1 || true
+[ ${#KEY} -eq 64 ] || die "the node has no key $NAME in $HOME_DIR/keys; its log: $HOME_DIR/daemon.log"
+
+cat <<EOF
+
+field node $NAME is running (theater-repl $WISP_VERSION, field-node $FIELD_NODE_VERSION, field-viewer $VIEWER_VERSION)
+  name        $NAME
+  door        $DOOR
+  public key  $KEY
+  viewer      $(if [ "$VIEWER" = 1 ]; then echo "http://$VIEW/ (only as 127.0.0.1 or localhost)"; else echo "none: field-view $VIEWER_VERSION doesn't check Host (v0.1.4 does)"; fi)
+  daemon      127.0.0.1:$PORT, $(if [ "$LAUNCHD" = 1 ]; then echo "launchd agent $LABEL (it starts at login)"; else echo "a background process (not started again at login)"; fi)
+  files       $HOME_DIR (log: daemon.log)
+  stop        $SELF --stop
+              (--status; --uninstall removes it, keeping the store and key)
+EOF

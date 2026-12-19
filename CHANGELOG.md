@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+A node on your own computer, in one command (ticket 0365, docs/LOCAL.md). First step: no peers yet.
+
+- `bin/field-node-local`: installs theater-repl, field-node and field-viewer (the latest releases,
+  sha256 checked) under `~/.local/share/field-node`, writes the node's manifest with the release's
+  `field-node-manifest` (name from the hostname, door on 127.0.0.1, a reader door for the viewer, no
+  gate, no peers) and runs the node and a viewer as services of a daemon of its own on :7870; on
+  macOS a launchd agent. Prints the name, door, public key and viewer. Safe to run again; `--stop`,
+  `--uninstall` (keeps the store and key), `--status`. The viewer answers only Host 127.0.0.1:7873
+  and localhost:7873 (DNS rebinding, lux): it runs only from field-view v0.1.4, which checks Host,
+  and a viewer that answers another Host stops everything.
+- The node's disk check (before keeping a blob) runs `df -P -m .`, which macOS's df takes too;
+  `df -B1048576 --output=avail` is GNU's alone, so on a Mac every put-blob was refused.
+- `bin/field-node-manifest` runs on bash 3.2 (macOS's `/bin/bash`): an empty array is expanded
+  as `${a[@]+"${a[@]}"}`. Its output is unchanged.
+- tests/test-local, on Linux in the matrix and on a macOS runner (`local-macos`).
+
 What the runner runs (ticket 0364, docs/NODE.md 6, step 3): the node judges run events; the runner
 (colinrozzi/root's runner mode) reads the result through the door and acts on it.
 

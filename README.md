@@ -17,6 +17,9 @@ release-0.1 is frozen; this is the new implementation.
 
 ## Start it
 
+On your own computer (a Mac, or a Linux desktop), one command does all of this for a node with no
+peers and a viewer beside it: `bin/field-node-local` (docs/LOCAL.md). For a host:
+
 1. Get the package from a release (or build it: `nix build`, below) and check its sha256:
 
    ```sh
@@ -265,6 +268,7 @@ nix develop -c tests/test-blessings      # the node key and the blessings machin
 nix develop -c tests/test-config         # the config, peers: its cases; add, remove, who may, a restart, a reset
 nix develop -c tests/test-interop        # beside field's frozen node (its release packages): both ways, each gate
 nix develop -c tests/test-reproducible   # two builds, the same bytes
+nix develop -c tests/test-local          # bin/field-node-local: install, run, again, stop, uninstall (network)
 ```
 
 `FIELD_NODE=<wasm>` runs a test on a package built elsewhere (CI: the flake's). CI
@@ -280,7 +284,8 @@ src/peer/            the peer: start.wisp (any number of remotes), peer.wisp
 src/gate/            the gate: start.wisp, gate.wisp
 src/common/          paths.wisp (each part's directory)
 package/             field-node.toml, the manifest template the package is bundled against
-bin/                 build, field-node-manifest
+bin/                 build, field-node-manifest, field-node-local (docs/LOCAL.md)
 tests/               the tests, field.env (field's pinned commit and release)
-docs/                FIELD.md (from field, and what changed), HOST.md (starting it on server2)
+docs/                FIELD.md (from field, and what changed), HOST.md (starting it on server2),
+                     LOCAL.md (a node on your own computer)
 ```

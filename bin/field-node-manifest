@@ -15,6 +15,8 @@
 #                  on (docs/NODE.md 4); a flag: drop it once the config is right
 #   --gate ADDR --gate-key K --cert C --tls-key K                 (the gate)
 #   --template T   another template (default: the one beside this script, or in the release)
+# bash 3.2 (macOS's /bin/bash) counts "${a[@]}" of an empty array as unbound under set -u, so each
+# array is expanded as ${a[@]+"${a[@]}"} (ticket 0365)
 set -eu
 H=$(cd "$(dirname "$0")/.." && pwd)
 T=$H/package/field-node.toml; [ -f "$T" ] || T=$(dirname "$0")/field-node.toml
@@ -28,14 +30,14 @@ while [ $# -gt 0 ]; do
     *) echo "field-node-manifest: unknown $1" >&2; exit 2 ;;
   esac; shift 2
 done
-for v in PACKAGE ROOT DIR NAME LISTEN; do [ -n "${!v}" ] || { echo "field-node-manifest: --${v,,} is required" >&2; exit 2; }; done
+for v in PACKAGE ROOT DIR NAME LISTEN; do [ -n "${!v}" ] || { echo "field-node-manifest: --$(echo "$v" | tr A-Z a-z) is required" >&2; exit 2; }; done
 if [ -n "$GATE$GATE_KEY$CERT$TLSKEY" ]; then
   for v in GATE GATE_KEY CERT TLSKEY; do [ -n "${!v}" ] || { echo "field-node-manifest: the gate needs --gate, --gate-key, --cert and --tls-key" >&2; exit 2; }; done
 fi
 PARTS=node; [ ${#PEERS[@]} -gt 0 ] && PARTS=$PARTS,peer; [ -n "$GATE" ] && PARTS=$PARTS,gate
 # each peer's connect address and gate key (SPEC-node 9.1)
 REMOTES=(); PKEYS=()
-for p in "${PEERS[@]}"; do
+for p in ${PEERS[@]+"${PEERS[@]}"}; do
   case ${p%%=*} in *-push) echo "field-node-manifest: a peer name may not end in -push: ${p%%=*}" >&2; exit 2 ;; esac
   a=${p#*=}
   if [ "${a#tls:}" != "$a" ]; then
@@ -45,18 +47,18 @@ for p in "${PEERS[@]}"; do
   else REMOTES+=("$a"); fi
 done
 [ ${#PEERS[@]} -gt 0 ] || [ ${#CONNECT[@]} -eq 0 ] || { echo "field-node-manifest: --connect is for a node with --peer" >&2; exit 2; }
-REMOTES+=("${CONNECT[@]}")
+REMOTES+=(${CONNECT[@]+"${CONNECT[@]}"})
 READS=(); [ "$PUBLIC" = - ] || READS+=("$PUBLIC"); [ "$READER" = - ] || READS+=("$READER")
 join() { local IFS=,; echo "$*"; }
-BLESSED=$(join "${BLESS[@]}"); BLESSED=${BLESSED:--}
-CONNECTS=$(join "${CONNECT[@]}"); CONNECTS=${CONNECTS:--}
+BLESSED=$(join ${BLESS[@]+"${BLESS[@]}"}); BLESSED=${BLESSED:--}
+CONNECTS=$(join ${CONNECT[@]+"${CONNECT[@]}"}); CONNECTS=${CONNECTS:--}
 quoted() { local out= x; for x in "$@"; do out="$out, \"$x\""; done; echo "$out"; }
 sed -e "s|@PACKAGE@|$PACKAGE|g" -e "s|@STATE@|$ROOT|g" -e "s|@DIR@|$DIR|g" -e "s|@PARTS@|$PARTS|g" \
     -e "s|@NAME@|$NAME|g" -e "s|@LISTEN@|$LISTEN|g" -e "s|@PUBLIC@|$PUBLIC|g" -e "s|@READER@|$READER|g" -e "s|@BLESS@|$BLESSED|g" \
     -e "s|@CONFIG_RESET@|$RESET|g" -e "s|@CONNECT@|$CONNECTS|g" \
-    -e "s|, \"@READ_DOORS@\"|$(quoted "${READS[@]}")|" -e "s|@PEERS@|$(join "${PEERS[@]}")|g" \
+    -e "s|, \"@READ_DOORS@\"|$(quoted ${READS[@]+"${READS[@]}"})|" -e "s|@PEERS@|$(join ${PEERS[@]+"${PEERS[@]}"})|g" \
     -e "s|@GATE@|$GATE|g" -e "s|@GATE_KEY@|$GATE_KEY|g" -e "s|@CERT@|$CERT|g" -e "s|@TLSKEY@|$TLSKEY|g" -e "s|@CA_CERT@|${CA:--}|g" \
-    -e "s|, \"@REMOTES@\"|$(quoted "${REMOTES[@]}")|" -e "s|, \"@PEER_KEYS@\"|$(quoted "${PKEYS[@]}")|" "$T" |
+    -e "s|, \"@REMOTES@\"|$(quoted ${REMOTES[@]+"${REMOTES[@]}"})|" -e "s|, \"@PEER_KEYS@\"|$(quoted ${PKEYS[@]+"${PKEYS[@]}"})|" "$T" |
   if [ -z "$GATE" ]; then
     sed -e 's|\\narg gate [^\\"]*||; s|\\narg gate-key [^\\"]*||; s|\\narg cert [^\\"]*||; s|\\narg tls-key [^\\"]*||' \
         -e 's|, ""||g' -e '/^server_tls = /d'

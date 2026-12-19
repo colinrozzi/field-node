@@ -226,16 +226,20 @@
   ; ── blobs put by request (0137) ──────────────────────────────────────
   ; MiB free on the disk the daemon runs from (its working directory, on
   ; the same disk as the fs root on both nodes), by df; -1 if unknown.
-  ; In MiB because wisp numbers are 32-bit
+  ; In MiB because wisp numbers are 32-bit. POSIX output (-P), which GNU's
+  ; df and macOS's both give: a header, then one line whose 4th field is
+  ; what's available (0365: macOS's df has no -B or --output)
   (define last-line (lambda (ls) (if (null? (cdr ls)) (car ls) (last-line (cdr ls)))))
   (define trim-left (lambda (s i) (if (and (< i (string-len s)) (= (s32 (string-ref s i)) 32)) (trim-left s (+ i 1)) (substring s i (string-len s)))))
   (define disk-free (lambda ()
-    (match (process-run "df" (list "-B1048576" "--output=avail" "."))
+    (match (process-run "df" (list "-P" "-m" "."))
       ((ok o)
         (match o
           ((run-output st out errb tr)
             (let (ls (split-from (bytes->string out) b-nl 0 (list)))
-              (if (< (length ls) 2) -1 (str->num (trim-left (last-line ls) 0)))))))
+              (if (< (length ls) 2) -1
+                (let (ws (words (last-line ls)))
+                  (if (< (length ws) 4) -1 (str->num (list-get ws 3)))))))))
       ((err e) -1))))
   (define do-put-blob (lambda (w data)
     (let (h (list-get w 1))

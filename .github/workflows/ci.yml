@@ -2,7 +2,8 @@
 # wisp, WISP and flake.nix) and check it is reproducible, then the tests, each on a throwaway
 # daemon, against that one package: field's vectors at the pinned commit (tests/field.env), the
 # SPEC-node 13 conformance test, the entry and its children, and interop with field's frozen node
-# (its release packages, by sha256), syncing both ways through each other's gates.
+# (its release packages, by sha256), syncing both ways through each other's gates; and
+# bin/field-node-local, on Linux and on a Mac (test-local).
 # pull_request only (never pull_request_target), a read-only token, actions pinned by commit.
 name: ci
 on:
@@ -43,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [test-vectors, test-conformance, test-entry, test-gate-caps, test-read-doors, test-interop, test-blessings, test-config]
+        test: [test-vectors, test-conformance, test-entry, test-gate-caps, test-read-doors, test-interop, test-blessings, test-config, test-local]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -54,4 +55,41 @@ jobs:
           name: field-node
           path: dist
       - name: ${{ matrix.test }}
+        env:
+          # test-local reads the releases' digests from GitHub's API (its rate limit)
+          GITHUB_TOKEN: ${{ github.token }}
         run: FIELD_NODE=$PWD/dist/field-node.wasm nix develop -c timeout 900 tests/${{ matrix.test }}
+
+  # bin/field-node-local on a Mac, as colin runs it (docs/LOCAL.md): the system's own tools first on
+  # PATH, so bash is macOS's 3.2 and sh, df, sed and shasum are the BSD ones; theater-repl is wisp's
+  # darwin release. With this checkout's package and writer, as a background process and as a
+  # launchd agent, and with the latest releases alone (the writer before 0.3.0 needs its fallback)
+  local-macos:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { from: checkout, launchd: "" }
+          - { from: checkout, launchd: "1" }
+          - { from: release, launchd: "1" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: field-node
+          path: dist
+      - name: test-local (${{ matrix.from }}${{ matrix.launchd && ', launchd' || '' }})
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FIELD_NODE_LOCAL_LAUNCHD: ${{ matrix.launchd }}
+          FROM: ${{ matrix.from }}
+        run: |
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          bash --version | head -n 1
+          if [ "$FROM" = checkout ]; then export FIELD_NODE=$PWD/dist/field-node.wasm; fi
+          tests/test-local

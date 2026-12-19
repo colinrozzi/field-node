@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# tests/test-local — bin/field-node-local end to end (docs/LOCAL.md), in a home and on ports of its
+# own (never ~/.local/share/field-node or :7777): it installs and starts a node and its viewer, an
+# event admitted at the door shows in the viewer, and running it again, --stop, --uninstall and
+# installing again all keep the node's name, key and store.
+#   FIELD_NODE   a field-node.wasm built elsewhere (CI: the flake's): installed from this checkout's
+#                template and writer (FIELD_NODE_FROM) instead of the latest release
+#   FIELD_NODE_LOCAL_LAUNCHD=1  on macOS, as colin runs it: a launchd agent (default --no-launchd)
+# Needs curl and python3, and the network (the releases).
+set -u
+H=$(cd "$(dirname "$0")/.." && pwd)
+command -v python3 >/dev/null || { echo "test-local: needs python3"; exit 2; }
+free() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+T=$(mktemp -d)
+export FIELD_NODE_HOME=$T/home FIELD_NODE_PORT
+# four ports in a row: the daemon, the door, the reader door, the viewer
+for i in $(seq 1 20); do
+  FIELD_NODE_PORT=$(free)
+  python3 - "$FIELD_NODE_PORT" <<'PY' && break
+import socket, sys
+p = int(sys.argv[1])
+for q in range(p, p + 4):
+    s = socket.socket(); s.bind(("127.0.0.1", q)); s.close()
+PY
+done
+P=$FIELD_NODE_PORT; DOOR=$((P + 1)); VIEW=$((P + 3))
+if [ -n "${FIELD_NODE:-}" ]; then
+  mkdir -p "$T/from"; cp "$FIELD_NODE" "$T/from/field-node.wasm"
+  cp "$H/package/field-node.toml" "$H/bin/field-node-manifest" "$T/from/"
+  export FIELD_NODE_FROM=$T/from
+fi
+FLAGS=; [ "$(uname -s)" = Darwin ] && [ "${FIELD_NODE_LOCAL_LAUNCHD:-}" != 1 ] && FLAGS=--no-launchd
+L() { sh "$H/bin/field-node-local" $FLAGS "$@"; }
+cleanup() { L --stop >/dev/null 2>&1; [ -n "${KEEP:-}" ] && echo "kept $T" || rm -rf "${T:?}"; }
+trap cleanup EXIT
+fails=0
+ok() { echo "ok   $*"; }
+fail() { echo "FAIL $*"; fails=$((fails + 1)); }
+check() { local what=$1; shift; if "$@"; then ok "$what"; else fail "$what"; fi; }
+field() { sed -n "s/^  $1  *//p" "$2"; }
+
+# the door, and an event signed in the node's daemon by a key of the test's own
+cat > "$T/client.py" <<'PY'
+import hashlib, socket, subprocess, sys, time
+TR, PORT, DOOR, what = sys.argv[1:5]
+def req(data):
+    s = socket.create_connection(("127.0.0.1", int(DOOR)), timeout=10); s.sendall(data)
+    buf = b""
+    while True:
+        d = s.recv(65536)
+        if not d: break
+        buf += d
+        if b"\n" in buf:
+            line, rest = buf.split(b"\n", 1); parts = line.split()
+            if len(parts) > 1 and len(rest) >= int(parts[1]): break
+    s.close(); return buf
+if what == "blob":
+    data = sys.argv[5].encode(); h = hashlib.sha256(data).hexdigest()
+    r = req(f"put-blob {h} {len(data)}\n".encode() + data)
+    print(h if r.startswith(b"ok") else r.decode(errors="replace"))
+elif what == "get":
+    r = req(f"get {sys.argv[5]}\n".encode()); print("ok" if r.startswith(b"ok") else r.decode(errors="replace"))
+elif what == "head":
+    r = req(b"head\n"); print(r.split(b"\n", 1)[1].decode() if r.startswith(b"ok 64\n") else "")
+elif what == "admit":
+    def ev(f):
+        sid = subprocess.run([TR, "-p", PORT, "new", "test-local"], capture_output=True, text=True).stdout.strip()
+        out = subprocess.run([TR, "-p", PORT, "eval", sid, f], capture_output=True, text=True).stdout.strip().strip('"')
+        subprocess.run([TR, "-p", PORT, "stop", sid], capture_output=True); return out
+    k = ev('(match (key-public "test-local") ((ok p) p) ((err e) (match (key-new "test-local") ((ok p) p) ((err x) x))))')
+    body = sys.argv[5]
+    text = f"field 1\nauthor {k}\nscope x/local\nkind x.note\ntime {int(time.time()*1000)}\nbody {len(body.encode())}\n{body}"
+    eid = hashlib.sha256(text.encode()).hexdigest()
+    sig = ev(f'(match (sign "test-local" "{eid}") ((ok v) v) ((err e) e))')
+    r = req(f"admit {sig} {len(text.encode())}\n".encode() + text.encode())
+    print(eid if r.startswith(b"ok") and eid.encode() in r else r.decode(errors="replace"))
+PY
+TR=$FIELD_NODE_HOME/bin/theater-repl
+client() { python3 -I "$T/client.py" "$TR" "$P" "$DOOR" "$@"; }
+
+L > "$T/run1" 2>&1; r=$?
+cat "$T/run1"
+check "the first run installs and starts it" test "$r" = 0
+NAME=$(field name "$T/run1"); KEY=$(field "public key" "$T/run1")
+check "it prints the name, the door and a public key" test -n "$NAME" -a "$(field door "$T/run1")" = "127.0.0.1:$DOOR" -a ${#KEY} = 64
+EID=$(client admit "hello from test-local")
+check "an event is admitted at the door" test ${#EID} = 64
+H1=$(client head)
+check "the door answers head" test ${#H1} = 64
+check "... and get" test "$(client get "$EID")" = ok
+B=$(client blob "a blob from test-local")
+check "a blob is kept (put-blob, after the node's df says how much disk is free)" test ${#B} = 64 || echo "     put-blob: $B"
+[ -z "${FIELD_NODE_FROM:-}" ] || check "this checkout's field-node-manifest runs on $(bash -c 'echo bash $BASH_VERSION') as it is" sh -c "! grep -q 'without set -u' '$T/run1'"
+python3 -I - "$VIEW" "$EID" <<'PY' && ok "the viewer serves the event, read through the node's reader door" || fail "the viewer serves the event"
+import sys, time, urllib.request
+# the viewer builds its snapshot on a timer of its own: up to a minute
+view, eid = sys.argv[1:3]
+for _ in range(240):
+    if eid in urllib.request.urlopen(f"http://127.0.0.1:{view}/live/snapshot", timeout=10).read().decode(): sys.exit(0)
+    time.sleep(0.25)
+sys.exit(1)
+PY
+check "the viewer's page is at /" sh -c "curl -fsS http://127.0.0.1:$VIEW/ | grep -qi '<html'"
+
+L > "$T/run2" 2>&1; r=$?
+check "running it again changes nothing" grep -q "already running, and nothing changed" "$T/run2"
+check "... the same name and key" test "$r" = 0 -a "$(field name "$T/run2")" = "$NAME" -a "$(field "public key" "$T/run2")" = "$KEY"
+check "another --name is refused" sh -c "! sh '$H/bin/field-node-local' $FLAGS --name another >/dev/null 2>&1"
+
+L --stop > "$T/stop" 2>&1
+check "--stop stops the daemon" sh -c "! '$TR' -p $P list >/dev/null 2>&1"
+check "... and the door" test -z "$(client head 2>/dev/null)"
+L > "$T/run3" 2>&1; r=$?
+check "a run after --stop starts it, with the same key" test "$r" = 0 -a "$(field "public key" "$T/run3")" = "$KEY"
+check "... and the same store (the event)" test "$(client get "$EID")" = ok
+
+L --uninstall > "$T/un" 2>&1
+check "--uninstall removes the programs" test ! -e "$FIELD_NODE_HOME/bin" -a ! -e "$FIELD_NODE_HOME/pkg"
+check "... and keeps the store and the key" test -d "$FIELD_NODE_HOME/root/field-node/node" -a -f "$FIELD_NODE_HOME/keys/$NAME.key"
+L > "$T/run4" 2>&1; r=$?
+check "installing again keeps the name, the key and the store" test "$r" = 0 -a "$(field name "$T/run4")" = "$NAME" -a "$(field "public key" "$T/run4")" = "$KEY" -a "$(client get "$EID")" = ok
+
+L --status > "$T/status" 2>&1
+check "--status shows both services running" sh -c "grep -q 'field-node  *running' '$T/status' && grep -q 'field-viewer  *running' '$T/status'"
+
+[ "$fails" = 0 ] && echo "test-local: ok" || { echo "test-local: FAILED ($fails)"; tail -40 "$FIELD_NODE_HOME/daemon.log"; exit 1; }

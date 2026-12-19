@@ -68,6 +68,9 @@ jobs:
     needs: build
     runs-on: macos-15
     timeout-minutes: 20
+    # the latest release alone reports but doesn't block: v0.2.2's node checks the disk with GNU
+    # df flags, so on a Mac it refuses every put-blob (fixed here, from the next release)
+    continue-on-error: ${{ matrix.from == 'release' }}
     strategy:
       fail-fast: false
       matrix:

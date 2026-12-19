@@ -13,11 +13,11 @@ sh bin/field-node-local
 It prints:
 
 ```
-field node colins-macbook-pro is running (theater-repl v0.1.92, field-node v0.2.2, field-viewer v0.1.3)
+field node colins-macbook-pro is running (theater-repl v0.1.92, field-node v0.2.2, field-viewer v0.1.4)
   name        colins-macbook-pro
   door        127.0.0.1:7871
   public key  <64 hex>
-  viewer      http://127.0.0.1:7873/
+  viewer      http://127.0.0.1:7873/ (only as 127.0.0.1 or localhost)
   daemon      127.0.0.1:7870, launchd agent com.colinrozzi.field-node (it starts at login)
   files       ~/.local/share/field-node (log: daemon.log)
 ```
@@ -34,7 +34,7 @@ Everything is under `~/.local/share/field-node` (`FIELD_NODE_HOME`), except the 
 | `node.toml`, `viewer.toml` | the two manifests. The node's is written by the release's `field-node-manifest`: its name, its door on `127.0.0.1:7871`, a reader door on `127.0.0.1:7872` (every scope but `private/`, for the viewer), no `--peer`, no `--gate`. The viewer's reads that reader door and serves on `127.0.0.1:7873`, base `/`, every scope, no login |
 | `config.toml` | the daemon's config: filesystem root `root/`, keys `keys/`, no http hosts, and the node and the viewer as its two services (`[[service]]`), which it starts and restarts |
 | `root/field-node/` | the node's store (`node/`), as on server2 (README, "Site values") |
-| `root/viewer/` | the viewer's state and snapshot |
+| `root/viewer/` | the viewer's state and snapshot, and `hosts`: the Host values it answers (below) |
 | `keys/` | the node's key, `<name>.key` (mode 0600, the directory 0700). The node signs its seen chain with it; nothing else reads it |
 | `name` | the node's name, chosen on the first run (`--name`, else the hostname, lowercased: a-z, 0-9, `-`) and kept |
 | `daemon.log` | the daemon's log |
@@ -52,6 +52,29 @@ next three ports). It is not the theater-repl you may run on :7777, and doesn't 
 **macOS or not.** On macOS the daemon is a launchd agent, so the node is up whenever you're logged
 in. Elsewhere, or with `--no-launchd` (over ssh, where there's no login session for launchd), it's a
 background process, which doesn't start again after a reboot: run the command again.
+
+## Who can reach it
+
+**Only this computer, and only you.** Everything listens on 127.0.0.1 alone: the daemon (7870), the
+node's door (7871), its reader door (7872) and the viewer (7873). The node has no gate and no peers,
+so nothing from outside reaches it.
+
+**The daemon has no login.** As with the theater-repl on :7777 on the desktop, any program running
+on this computer can talk to the daemon on 7870: evaluate in its sessions, and so sign with the
+node's key. That's fine on a computer only you use. **Don't run this on a shared machine.** (A web
+page can't do it: the daemon reads one JSON line per connection, and a browser's request starts
+with `GET` or `POST`, which it refuses.)
+
+**The viewer answers only as 127.0.0.1 or localhost.** It has no login and shows every scope but
+`private/`. A website can't read it directly (a browser keeps one origin from reading another), but
+through DNS rebinding it could: evil.example points its own name at 127.0.0.1, and its page then
+fetches `http://evil.example:7873/live/snapshot` as if it were its own. Such a request still says
+`Host: evil.example`. So the viewer answers only the Host values in `root/viewer/hosts`
+(`127.0.0.1:7873`, `localhost:7873`) and refuses any other with 421 (field-view from v0.1.4, its
+`hosts` file; lux, 0365). The command checks this each time it starts the viewer: if the viewer
+answers `Host: evil.example`, it stops everything and removes the agent and the config, so nothing
+runs it again. **With field-view's release before v0.1.4 it runs no viewer at all**, and says so;
+run the command again once v0.1.4 is out.
 
 ## Running it again, stopping it, removing it
 
@@ -74,7 +97,7 @@ back the same node. To delete the node for good: `rm -rf ~/.local/share/field-no
 
 ## What you can see
 
-The viewer at `http://127.0.0.1:7873/` lists the node's events, newest first, and follows new ones.
+The viewer at `http://127.0.0.1:7873/` (or `http://localhost:7873/`) lists the node's events, newest first, and follows new ones.
 A new node has a few of its own: its seen chain, and from field-node 0.3.0 its `node.key` (README,
 "The node key"). The viewer builds its snapshot on a timer and re-opens its watch on the node every
 25 s, so an event can take up to half a minute to show on a page opened fresh.

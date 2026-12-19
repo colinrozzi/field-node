@@ -9,7 +9,9 @@ A node on your own computer, in one command (ticket 0365, docs/LOCAL.md). First 
   `field-node-manifest` (name from the hostname, door on 127.0.0.1, a reader door for the viewer, no
   gate, no peers) and runs the node and a viewer as services of a daemon of its own on :7870; on
   macOS a launchd agent. Prints the name, door, public key and viewer. Safe to run again; `--stop`,
-  `--uninstall` (keeps the store and key), `--status`.
+  `--uninstall` (keeps the store and key), `--status`. The viewer answers only Host 127.0.0.1:7873
+  and localhost:7873 (DNS rebinding, lux): it runs only from field-view v0.1.4, which checks Host,
+  and a viewer that answers another Host stops everything.
 - The node's disk check (before keeping a blob) runs `df -P -m .`, which macOS's df takes too;
   `df -B1048576 --output=avail` is GNU's alone, so on a Mac every put-blob was refused.
 - `bin/field-node-manifest` runs on bash 3.2 (macOS's `/bin/bash`): an empty array is expanded

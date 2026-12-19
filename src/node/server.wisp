@@ -45,12 +45,10 @@
 ;                                         step that didn't count. The node's own door only
 ;   runs                               -> what the runner runs (authority.wisp, runs.wisp,
 ;                                         NODE.md 6): "app <name> <sha256> <run-id>
-;                                         <manifest-id> <parts|->\n" an app to run, "stopped
+;                                         <grants-id> <parts|->\n" an app to run, "stopped
 ;                                         ..." the same for a stopped one, "ignored <id>
 ;                                         <why>\n" a step that didn't count. The node's own
 ;                                         door only
-;   run-manifest <name>                -> "<manifest-id>\n" then that app's manifest (its
-;                                         grants) now. The node's own door only
 ;   watch                              -> the head now; then, unasked, one more
 ;                                         "ok" reply holding the new head each
 ;                                         time this store sees a new event
@@ -290,10 +288,7 @@
               (let (t (node-config-door-text)) (if (has-prefix t "error: ") (err-reply t) (ok-reply t)))
             (if (string=? verb "runs")
               (let (t (node-runs-text (vector-ref STORE 0))) (if (has-prefix t "error: ") (err-reply t) (ok-reply t)))
-            (if (string=? verb "run-manifest")
-              (if (< (length w) 2) (err-reply "run-manifest wants <name>")
-                (match (node-run-manifest (vector-ref STORE 0) (list-get w 1)) ((ok m) (ok-reply m)) ((err e) (err-reply e))))
-              (err-reply "unknown request")))))))))))))))))
+              (err-reply "unknown request"))))))))))))))))
 
   ; ── the read-only doors (host 0348, lux) ──────────────────────────────
   ; Two more doors beside the node's own, each on a loopback address of its own, with no auth and no

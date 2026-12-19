@@ -6,8 +6,8 @@
 #     malformed steps
 #   - a node from field-node.wasm blessing colin admin at its first start: through its door, colin
 #     blesses dep run:app; colin runs app with a manifest, dep ships code under it, dep's manifest is
-#     ignored, a stranger's run too; `runs` and `run-manifest` read them; a package's bytes, binary,
-#     come back from `blob` exactly; the read-only doors don't answer `runs`
+#     ignored, a stranger's run too; `runs` reads them; an admin's stop holds against run:app; a
+#     package's bytes, binary, come back from `blob` exactly; the read-only doors don't answer `runs`
 #   tests/test-runs   (THEATER_REPL; FIELD_NODE=<wasm> tests a package built elsewhere)
 set -u
 . "$(dirname "$0")/lib.sh"
@@ -55,25 +55,27 @@ h2, l2, r2 = blob(N, b2, "application/wasm")
 check("the packages are put as blobs", r1 == b"ok 64\n" + h1.encode() and r2 == b"ok 64\n" + h2.encode(), (r1, r2))
 check("and come back from `blob` byte for byte", req(N, f"blob {h1}\n".encode()) == f"ok {len(b1)}\n".encode() + b1)
 
-M1 = 'name = "app"\n[[handler]]\ntype = "tcp"\nallowed_listen = []\n'
-M2 = 'name = "app"\n[[handler]]\ntype = "tcp"\nallowed_listen = ["127.0.0.1:9000"]\n'
+M1 = "init start package-start.wisp\n"
+M2 = "init start package-start.wisp\nlisten 127.0.0.1:9000\n"
 g = step("colin", "node/n/run", "app.run", f"app app\nsha256 {h1}\nwhy first\n\n{M1}", links=[l1])
-check("colin (admin) runs app with its manifest", runs() == f"app app {h1} {g} {g} -\n", runs())
-check("run-manifest gives it, after its id", body_of(req(N, b"run-manifest app\n")) == f"{g}\n{M1}")
+check("colin (admin) runs app with its grants", runs() == f"app app {h1} {g} {g} -\n", runs())
+check("the event gives the grants, as the runner reads it (get)", req(N, f"get {g}\n".encode()).endswith(M1.encode()))
 c = step("dep", "node/n/run", "app.run", f"app app\nsha256 {h2}\nwhy merge abc\n", links=[l2])
 check("dep (run:app) ships code under colin's grants", runs() == f"app app {h2} {c} {g} -\n", runs())
 x = step("dep", "node/n/run", "app.run", f"app app\nsha256 {h2}\nwhy wider\n\n{M2}")
 s = step("stranger", "node/n/run", "app.run", f"app app\nsha256 {h1}\nwhy mine\n")
 r = runs()
-check("dep's run with a manifest is ignored", f"ignored {x} a run with a manifest changes grants" in r, r)
+check("dep's run with grants is ignored", f"ignored {x} a run with grants changes them" in r, r)
 check("a stranger's run too", f"ignored {s} the signer may not run app" in r, r)
 check("and the app is as it was", r.splitlines()[0] == f"app app {h2} {c} {g} -", r)
-check("the manifest too", body_of(req(N, b"run-manifest app\n")) == f"{g}\n{M1}")
 g2 = step("colin", "node/n/run", "app.run", f"app app\nsha256 {h2}\nwhy wider\n\n{M2}")
-check("colin changes its grants on the same sha", runs().splitlines()[0] == f"app app {h2} {g2} {g2} -" and body_of(req(N, b"run-manifest app\n")) == f"{g2}\n{M2}", runs())
+check("colin changes its grants on the same sha", runs().splitlines()[0] == f"app app {h2} {g2} {g2} -", runs())
 t = step("dep", "node/n/run", "app.stop", "app app\nwhy a person's choice\n")
 check("dep stops it", runs().splitlines()[0] == f"stopped app {h2} {t} {g2} -", runs())
-check("run-manifest of an app never run", req(N, b"run-manifest nope\n") == b"err 11\nno app nope")
+q = step("colin", "node/n/run", "app.stop", "app app\nwhy quarantine\n")
+d = step("dep", "node/n/run", "app.run", f"app app\nsha256 {h1}\nwhy merge def\n")
+check("an admin's stop holds against run:app", f"ignored {d} an admin stopped app" in runs() and runs().splitlines()[0] == f"stopped app {h2} {q} {g2} -", runs())
+check("run-manifest is no request", req(N, b"run-manifest app\n").startswith(b"err "))
 check("the reader door doesn't answer runs", not req(RD, b"runs\n").startswith(b"ok "))
 sys.exit(1 if bad else 0)
 PY

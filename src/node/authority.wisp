@@ -40,12 +40,10 @@
 ; reset point: a config reset is the peers' recovery and doesn't forget what runs.
 ;   (node-runs-text store)             the apps as runs-text, then "ignored <id> <why>\n" for each step
 ;                                      that didn't count: the door's `runs`
-;   (node-run-manifest store name)     (ok "<manifest-id>\n<manifest>") the app's grants now, or (err
-;                                      why): the door's `run-manifest <name>`
 (module authority
   (provide node-authority-start node-key-check node-blessings node-blessings-text
            node-config-start node-config-refresh node-config-admitted? node-config-door-text
-           node-runs-text node-run-manifest)
+           node-runs-text)
   (require paths "common/paths.wisp")
   (require store "./store.wisp")
   (require blessings "./blessings.wisp")
@@ -192,7 +190,4 @@
       (let (r (runs-now store))
         (fold (lambda (acc j) (if (string=? (list-get j 1) "") acc (string-append acc "ignored " (car j) " " (list-get j 1) "\n")))
               (runs-text (car r)) (list-get r 2))))))
-  (define node-run-manifest (lambda (store name)
-    (if (string=? (field-node-key store) "") (err "the node has no key")
-      (runs-manifest (car (runs-now store)) name))))
 )

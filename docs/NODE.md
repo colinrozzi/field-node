@@ -169,8 +169,10 @@ The runner checks the bytes against the sha before it runs them, as root does to
 the README's "What the runner runs" says how to use it. Run events have their own scope,
 `node/<name>/run`, not config steps: the store's rules can let a GitHub bridge write there and
 nowhere else, a config reset (the peers' recovery) mustn't forget what runs, and the runs are many
-and carry manifests, kept out of the peers' fold. Kinds `app.run` (a manifest in it takes `admin`)
-and `app.stop`. A package over a blob's 2 MiB travels as `parts`, listed in the signed event, rather
+and carry grants, kept out of the peers' fold. Kinds `app.run` (grants in it take `admin`) and
+`app.stop` (one by `admin` holds against `run:NAME`). The grants are the runner's grant list, from
+which root writes the app's manifest itself within its host's bound (lux 467020d8): a manifest from
+the field would let the node hand an app any grant root holds. A package over a blob's 2 MiB travels as `parts`, listed in the signed event, rather
 than the blob cap rising: a put costs the node some 270x its size in memory (tova 1374b6ae). The
 runner is colinrozzi/root in its runner mode, which reads the door's `runs`.
 

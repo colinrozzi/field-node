@@ -181,13 +181,17 @@ rolls back the apps.
 
 ```
 app.run   app <name>, sha256 <hex>, [parts <hex> <hex>...], why <text>   run <name> on that package
-          ... then an empty line and a manifest                          and under these grants from now on
+          ... then an empty line and its grants                          and under these grants from now on
 app.stop  app <name>, why <text>                                         stop it until the next run
 ```
 
-A run with a manifest changes what the app may do, so it counts only from the node key or an
-`admin` key; a run without one (code only) or a stop counts from a key blessed `run:<name>` too. A
-code run for an app no counted run has given a manifest yet is ignored. `<name>` is `[a-z0-9-]{1,32}`.
+A run with grants changes what the app may do, so it counts only from the node key or an `admin`
+key; a run without them (code only) or a stop counts from a key blessed `run:<name>` too. A code run
+for an app no counted run has given grants yet is ignored. An app stopped by the node key or an
+`admin` key (a quarantine) runs again only on a run from one of them, never from the `run:<name>`
+key it may have been stopped for. `<name>` is `[a-z0-9-]{1,32}`. The grants are text the node doesn't
+read: the runner's grant list (colinrozzi/root, README "The runner"), from which the runner writes
+the app's manifest itself, within the bound its host sets.
 The package is the blob `<sha256>`, or, when it is bigger than a blob (2 MiB), the `parts` blobs in
 order (at most 8), each checked against its own sha256 and the whole against `<sha256>`; the list is
 in the signed event, so no part can be swapped. Put the blobs with `put-blob` and link them from the
@@ -196,10 +200,10 @@ event (`link blob <sha256> <size> application/wasm`).
 There is no reset point: `--config-reset` is the peers' recovery and leaves what runs alone. The
 node's door answers (its own door only):
 
-- `runs`: `app <name> <sha256> <run-id> <manifest-id> <parts|->` an app to run, `stopped ...` the same
-  for a stopped one, then `ignored <id> <why>` for each step that didn't count;
-- `run-manifest <name>`: `<manifest-id>`, a newline, then that app's manifest now (the id, so the
-  runner can tell it goes with the `runs` line it read).
+- `runs`: `app <name> <sha256> <run-id> <grants-id> <parts|->` an app to run, `stopped ...` the same
+  for a stopped one, then `ignored <id> <why>` for each step that didn't count. The runner reads the
+  run and the grants events itself (`get`), hashing each against its id, so the node can't swap
+  the grants or invent a run.
 
 Going back to a build it replaced is the runner's to refuse: it knows what it ran.
 

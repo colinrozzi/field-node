@@ -171,6 +171,37 @@ holds after the flag is dropped (it is in the file).
 The node's door answers `config` (its own door only, as `blessings`): the file's lines, then
 `ignored <id> <why>` for each step after the reset that didn't count.
 
+## What the runner runs (docs/NODE.md 6, ticket 0364)
+
+The apps a node runs (everything but the node itself) come from signed events in
+`node/<name>/run`, judged as the config is, in one admission order with the blessings
+(`src/node/runs.wisp`, pure; `authority.wisp`, the node's side). The node only judges them; the
+runner (colinrozzi/root in its runner mode) reads the result from the door and starts, stops and
+rolls back the apps.
+
+```
+app.run   app <name>, sha256 <hex>, [parts <hex> <hex>...], why <text>   run <name> on that package
+          ... then an empty line and a manifest                          and under these grants from now on
+app.stop  app <name>, why <text>                                         stop it until the next run
+```
+
+A run with a manifest changes what the app may do, so it counts only from the node key or an
+`admin` key; a run without one (code only) or a stop counts from a key blessed `run:<name>` too. A
+code run for an app no counted run has given a manifest yet is ignored. `<name>` is `[a-z0-9-]{1,32}`.
+The package is the blob `<sha256>`, or, when it is bigger than a blob (2 MiB), the `parts` blobs in
+order (at most 8), each checked against its own sha256 and the whole against `<sha256>`; the list is
+in the signed event, so no part can be swapped. Put the blobs with `put-blob` and link them from the
+event (`link blob <sha256> <size> application/wasm`).
+
+There is no reset point: `--config-reset` is the peers' recovery and leaves what runs alone. The
+node's door answers (its own door only):
+
+- `runs`: `app <name> <sha256> <run-id> <manifest-id> <parts|->` an app to run, `stopped ...` the same
+  for a stopped one, then `ignored <id> <why>` for each step that didn't count;
+- `run-manifest <name>`: that app's manifest now.
+
+Going back to a build it replaced is the runner's to refuse: it knows what it ran.
+
 ## Grants
 
 colin's rule: an actor grants only what it holds. So the entry's manifest holds the **union** of its

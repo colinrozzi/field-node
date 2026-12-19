@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# tests/test-runs — what the runner runs (docs/NODE.md 6, ticket 0364; src/node/runs.wisp,
+# authority.wisp), on a scratch daemon:
+#   - the machine itself, pure (tests/runs-cases.wisp, interpreted): an admin's grants, run:NAME's code
+#     under them, run:NAME with a manifest, an unblessed signer, a revoke admitted before, stop, parts,
+#     malformed steps
+#   - a node from field-node.wasm blessing colin admin at its first start: through its door, colin
+#     blesses dep run:app; colin runs app with a manifest, dep ships code under it, dep's manifest is
+#     ignored, a stranger's run too; `runs` and `run-manifest` read them; a package's bytes, binary,
+#     come back from `blob` exactly; the read-only doors don't answer `runs`
+#   tests/test-runs   (THEATER_REPL; FIELD_NODE=<wasm> tests a package built elsewhere)
+set -u
+. "$(dirname "$0")/lib.sh"
+
+# the machine, pure: the modules and the cases beside each other under the daemon's root
+mkdir -p "$T/root/unit"
+cp "$H/src/node/runs.wisp" "$H/src/node/blessings.wisp" "$H/tests/runs-cases.wisp" "$T/root/unit/"
+U=$("$TR" -p "$P" new unit)
+"$TR" -p "$P" eval "$U" '(require runs-cases "unit/runs-cases.wisp")' >/dev/null
+R=$("$TR" -p "$P" eval "$U" '(runs-cases)' 2>&1)
+case $R in ok\ *) ok "the machine, pure: $R cases" ;; *) echo "$R"; fail "the machine, pure" ;; esac
+
+N=$(free); RD=$(free)
+COLIN=$(pub colin)
+A=$(spawn n --dir n --name n --listen 127.0.0.1:$N --reader 127.0.0.1:$RD --bless "$COLIN=admin")
+check "the node spawns" test -n "$A"
+check "its door listens" waitport $N
+check "its reader door listens" waitport $RD
+
+CLIENT=$T/client.py python3 -I - "$TR" "$P" "$BOOT" "$N" "$RD" "$COLIN" <<'PY' || fails=$((fails + 1))
+import hashlib, os, sys, time
+exec(open(os.environ["CLIENT"]).read())
+N, RD, COLIN = sys.argv[4:7]
+bad = []
+def check(name, cond, info=""):
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  ({info!r})"[:400]))
+    if not cond: bad.append(name)
+def body_of(reply): return reply.split(b"\n", 1)[1].decode()
+def runs(): return body_of(req(N, b"runs\n"))
+def step(key, scope, kind, body, links=()):
+    eid, sig, text = event(key, scope, body, kind=kind, links=links)
+    r = admit(N, (eid, sig, text))
+    assert r == b"ok 64\n" + eid.encode(), r
+    return eid
+
+DEP = pub("dep")
+step("colin", "node/n/blessings", "node.bless", f"key {DEP}\nkinds run:app\n")
+check("before any run: no app", runs() == "", runs())
+
+# two builds, binary (every byte value), each kept as a blob
+b1 = bytes(range(256)) * 40 + b"one"
+b2 = bytes(range(255, -1, -1)) * 40 + b"two"
+h1, l1, r1 = blob(N, b1, "application/wasm")
+h2, l2, r2 = blob(N, b2, "application/wasm")
+check("the packages are put as blobs", r1 == b"ok 64\n" + h1.encode() and r2 == b"ok 64\n" + h2.encode(), (r1, r2))
+check("and come back from `blob` byte for byte", req(N, f"blob {h1}\n".encode()) == f"ok {len(b1)}\n".encode() + b1)
+
+M1 = 'name = "app"\n[[handler]]\ntype = "tcp"\nallowed_listen = []\n'
+M2 = 'name = "app"\n[[handler]]\ntype = "tcp"\nallowed_listen = ["127.0.0.1:9000"]\n'
+g = step("colin", "node/n/run", "app.run", f"app app\nsha256 {h1}\nwhy first\n\n{M1}", links=[l1])
+check("colin (admin) runs app with its manifest", runs() == f"app app {h1} {g} {g} -\n", runs())
+check("run-manifest gives it", body_of(req(N, b"run-manifest app\n")) == M1)
+c = step("dep", "node/n/run", "app.run", f"app app\nsha256 {h2}\nwhy merge abc\n", links=[l2])
+check("dep (run:app) ships code under colin's grants", runs() == f"app app {h2} {c} {g} -\n", runs())
+x = step("dep", "node/n/run", "app.run", f"app app\nsha256 {h2}\nwhy wider\n\n{M2}")
+s = step("stranger", "node/n/run", "app.run", f"app app\nsha256 {h1}\nwhy mine\n")
+r = runs()
+check("dep's run with a manifest is ignored", f"ignored {x} a run with a manifest changes grants" in r, r)
+check("a stranger's run too", f"ignored {s} the signer may not run app" in r, r)
+check("and the app is as it was", r.splitlines()[0] == f"app app {h2} {c} {g} -", r)
+check("the manifest too", body_of(req(N, b"run-manifest app\n")) == M1)
+g2 = step("colin", "node/n/run", "app.run", f"app app\nsha256 {h2}\nwhy wider\n\n{M2}")
+check("colin changes its grants on the same sha", runs().splitlines()[0] == f"app app {h2} {g2} {g2} -" and body_of(req(N, b"run-manifest app\n")) == M2, runs())
+t = step("dep", "node/n/run", "app.stop", "app app\nwhy a person's choice\n")
+check("dep stops it", runs().splitlines()[0] == f"stopped app {h2} {t} {g2} -", runs())
+check("run-manifest of an app never run", req(N, b"run-manifest nope\n") == b"err 11\nno app nope")
+check("the reader door doesn't answer runs", not req(RD, b"runs\n").startswith(b"ok "))
+sys.exit(1 if bad else 0)
+PY
+finish

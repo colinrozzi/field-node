@@ -165,6 +165,15 @@ The runner checks the bytes against the sha before it runs them, as root does to
 - **Rollback**: only when the app dies (colin, 113ef86e), as today: the runner runs the last good
   sha again and says so in the field.
 
+**Built: the judge** (ticket 0364): `src/node/runs.wisp` (the machine, pure) and `authority.wisp`;
+the README's "What the runner runs" says how to use it. Run events have their own scope,
+`node/<name>/run`, not config steps: the store's rules can let a GitHub bridge write there and
+nowhere else, a config reset (the peers' recovery) mustn't forget what runs, and the runs are many
+and carry manifests, kept out of the peers' fold. Kinds `app.run` (a manifest in it takes `admin`)
+and `app.stop`. A package over a blob's 2 MiB travels as `parts`, listed in the signed event, rather
+than the blob cap rising: a put costs the node some 270x its size in memory (tova 1374b6ae). The
+runner is colinrozzi/root in its runner mode, which reads the door's `runs`.
+
 ## 7. What changes from today
 
 | today | as a node |

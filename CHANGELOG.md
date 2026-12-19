@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+What the runner runs (ticket 0364, docs/NODE.md 6, step 3): the node judges run events; the runner
+(colinrozzi/root's runner mode) reads the result through the door and acts on it.
+
+- `src/node/runs.wisp`: the machine, pure: `app.run` (`app`, `sha256`, optional `parts`, `why`, and
+  after an empty line optionally the app's manifest) and `app.stop` (`app`) in `node/<name>/run`,
+  judged with the blessings in one admission order. A run with a manifest (grants) takes `admin` or
+  the node key; a code run or a stop, `run:NAME`. A code run for an app with no manifest yet is
+  ignored, with why.
+- A package bigger than a blob (MAX-BLOB, 2 MiB) travels as `parts`, each a blob, listed in the
+  signed event (at most 8).
+- The door's `runs` and `run-manifest NAME` (its own door only).
+- tests/test-runs: the machine's cases, pure; through a node's door, an admin's grants, run:app's
+  code, run:app's manifest ignored, a stranger, a grants change, a stop, binary blobs.
+
 The config as a state machine, peers first (ticket 0362, docs/NODE.md 4, step 2).
 
 - `src/node/config.wisp`: the machine, pure: `peer.add` (`name`, `addr`, `key`) and `peer.remove`

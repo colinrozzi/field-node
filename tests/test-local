@@ -89,7 +89,13 @@ H1=$(client head)
 check "the door answers head" test ${#H1} = 64
 check "... and get" test "$(client get "$EID")" = ok
 B=$(client blob "a blob from test-local")
-check "a blob is kept (put-blob, after the node's df says how much disk is free)" test ${#B} = 64 || echo "     put-blob: $B"
+# a release before 0.3.0 runs GNU's df flags, which macOS's df refuses: every put-blob is refused
+# there ("too little disk free"). Known, and fixed from 0.3.0 (0365): said, not failed
+if [ ${#B} != 64 ] && [ "$(uname -s)" = Darwin ] && ! grep -qs '@BLESS@' "$FIELD_NODE_HOME"/pkg/field-node-v*/field-node.toml; then
+  echo "known a blob is refused on a Mac by a release before 0.3.0 (its df): $B"
+else
+  check "a blob is kept (put-blob, after the node's df says how much disk is free)" test ${#B} = 64 || echo "     put-blob: $B"
+fi
 [ -z "${FIELD_NODE_FROM:-}" ] || check "this checkout's field-node-manifest runs on $(bash -c 'echo bash $BASH_VERSION') as it is" sh -c "! grep -q 'without set -u' '$T/run1'"
 python3 -I - "$VIEW" "$EID" <<'PY' && ok "the viewer serves the event, read through the node's reader door" || fail "the viewer serves the event"
 import sys, time, urllib.request

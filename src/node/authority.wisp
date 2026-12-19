@@ -40,8 +40,8 @@
 ; reset point: a config reset is the peers' recovery and doesn't forget what runs.
 ;   (node-runs-text store)             the apps as runs-text, then "ignored <id> <why>\n" for each step
 ;                                      that didn't count: the door's `runs`
-;   (node-run-manifest store name)     (ok manifest) the app's grants now, or (err why): the door's
-;                                      `run-manifest <name>`
+;   (node-run-manifest store name)     (ok "<manifest-id>\n<manifest>") the app's grants now, or (err
+;                                      why): the door's `run-manifest <name>`
 (module authority
   (provide node-authority-start node-key-check node-blessings node-blessings-text
            node-config-start node-config-refresh node-config-admitted? node-config-door-text

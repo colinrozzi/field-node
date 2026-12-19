@@ -198,7 +198,8 @@ node's door answers (its own door only):
 
 - `runs`: `app <name> <sha256> <run-id> <manifest-id> <parts|->` an app to run, `stopped ...` the same
   for a stopped one, then `ignored <id> <why>` for each step that didn't count;
-- `run-manifest <name>`: that app's manifest now.
+- `run-manifest <name>`: `<manifest-id>`, a newline, then that app's manifest now (the id, so the
+  runner can tell it goes with the `runs` line it read).
 
 Going back to a build it replaced is the runner's to refuse: it knows what it ran.
 

@@ -41,7 +41,8 @@
 ;   (runs-text st)                     -> "app <name> <sha> <run-id> <manifest-id> <parts>\n" an app to
 ;                                         run, "stopped <name> <sha> <stop-id> <manifest-id> <parts>\n"
 ;                                         a stopped one; <parts> the part sha256s joined by ",", or -
-;   (runs-manifest st name)            -> (ok manifest) or (err why)
+;   (runs-manifest st name)            -> (ok "<manifest-id>\n<manifest>") or (err why): the id
+;                                         with the text, so a reader can tell which run it goes with
 ;   (runs-app-name? s)
 ; A step is (list id author kind body which seq): the event's id, its author's key, its kind, its
 ; body, "blessings" or "run" (its scope), and its entry in the scope index.
@@ -141,5 +142,5 @@
           "" st)))
   (define runs-manifest (lambda (st name)
     (let (a (app-of st name))
-      (if (null? a) (err (string-append "no app " name)) (ok (list-get a 4))))))
+      (if (null? a) (err (string-append "no app " name)) (ok (string-append (list-get a 3) "\n" (list-get a 4)))))))
 )

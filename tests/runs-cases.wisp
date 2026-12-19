@@ -47,14 +47,14 @@
   (and (string=? (why S1 "r1") "") (string=? (why S1 "r2") "")))
 (check "the app runs the code run's sha under the admin's manifest"
   (string=? (text S1) (string-append "app app " SHA2 " r2 r1 -\n")))
-(check "run-manifest gives the admin's text" (string=? (manifest S1 "app") M1))
+(check "run-manifest gives the admin's text, after its id" (string=? (manifest S1 "app") (string-append "r1\n" M1)))
 
 ; run:app may not change the grants; an admin may, and the new manifest holds from then on
 (define S2 (append S1 (list (grants "r3" DEP "app" SHA3 M2) (grants "r4" COLIN "app" SHA2 M2) (code "r5" DEP "app" SHA3))))
 (check "a run:app key's run with a manifest is ignored"
   (string=? (why S2 "r3") "a run with a manifest changes grants: the node key or admin"))
 (check "an admin changes the grants on the same sha, and code runs keep them"
-  (and (string=? (why S2 "r4") "") (string=? (text S2) (string-append "app app " SHA3 " r5 r4 -\n")) (string=? (manifest S2 "app") M2)))
+  (and (string=? (why S2 "r4") "") (string=? (text S2) (string-append "app app " SHA3 " r5 r4 -\n")) (string=? (manifest S2 "app") (string-append "r4\n" M2))))
 (check "the node key may do either"
   (string=? (text (append BOOT (list (grants "n1" NODE "web" SHA1 M1) (code "n2" NODE "web" SHA2))))
             (string-append "app web " SHA2 " n2 n1 -\n")))

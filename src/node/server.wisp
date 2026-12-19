@@ -49,8 +49,8 @@
 ;                                         ..." the same for a stopped one, "ignored <id>
 ;                                         <why>\n" a step that didn't count. The node's own
 ;                                         door only
-;   run-manifest <name>                -> that app's manifest (its grants) now. The node's
-;                                         own door only
+;   run-manifest <name>                -> "<manifest-id>\n" then that app's manifest (its
+;                                         grants) now. The node's own door only
 ;   watch                              -> the head now; then, unasked, one more
 ;                                         "ok" reply holding the new head each
 ;                                         time this store sees a new event

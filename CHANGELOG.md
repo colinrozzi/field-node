@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.0 (2026-12-19)
 
 A node on your own computer, in one command (ticket 0365, docs/LOCAL.md). First step: no peers yet.
 
